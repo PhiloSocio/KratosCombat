@@ -154,13 +154,12 @@ bool ThrownSmartWeapon::Call(Caller* a_caller, const bool a_justDestroy, std::op
     if (a_delay.has_value() && a_delay.value() > *g_deltaTime) {
         delayedCallTaskID = AsyncUtil::TaskManager::GetSingleton().AddDelayedTask(a_delay.value(), [this]() {
             delayedCallTaskID = 0u;
-            if (this) {
-                projState = ProjectileState::kTransition;
+            if (this)
                 this->Call(caller);
-                projState = ProjectileState::kNone;
-            }
         });
-        return true;
+        projState = ProjectileState::kTransition;
+        SetState(RelicWeaponState::Type::kArriving);
+        return false;
     }
 
     bool isProjectileDestroyed = false, isParentsMatching = false, isProjectileActive = false, isProjectileMoving = false;
@@ -245,7 +244,13 @@ bool ThrownSmartWeapon::Call(Caller* a_caller, const bool a_justDestroy, std::op
     } else if (projectile) {
         spdlog::debug("the projectile is already active, changing its state to arriving state...");
         SetThrowState(ThrowState::kNone);
-        SetState(RelicWeaponState::Type::kArriving);
+        if (IsArriving()) {
+            if (projState == ProjectileState::kTransition) {
+                projState = ProjectileState::kNone;
+            }
+        } else {
+            SetState(RelicWeaponState::Type::kArriving);
+        }
         spdlog::info("{} is arriving to {}...", weap->GetFullName(), callerActor->GetDisplayFullName());
     }
 

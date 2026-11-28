@@ -29,5 +29,19 @@ protected:
     float alterationLevel = 0.f;
 
 private:
+    struct CallableOption {
+        enum class State : uint8_t {
+            kStealing,
+            kSheathed,
+            kAbandoned,
+            kStolen,
+            kHoming,
+            kIdle
+        };
+        RelicWeapon* weapon = nullptr;
+        State state;
+    };
+
+
     RelicWeapon* _weaponToCall = nullptr;
 };

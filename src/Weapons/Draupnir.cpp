@@ -262,13 +262,11 @@ bool Draupnir::OnHit(ThrownWeapon& a_weapon, RE::ArrowProjectile* a_this, RE::hk
     if (!a_this || a_weapon.projectile != a_this || !a_AllCdPointCollector) return false;
 
     auto& rtData = a_this->GetProjectileRuntimeData();
-    if (rtData.livingTime <= 1.69f * *g_deltaTime) return true;
 
     RE::Actor* shooter = nullptr;
     if (auto shooterRef = rtData.shooter.get()) shooter = shooterRef->As<RE::Actor>();
 
     if (a_this->GetProjectileBase() == DraupnirsCallProjBase) {
-        spdlog::debug("draupnir's call projectile");
         return true;
     }
 

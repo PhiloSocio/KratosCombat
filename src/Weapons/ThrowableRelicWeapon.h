@@ -91,11 +91,13 @@ protected:
     RE::TESAmmo* ThrowableWeaponDummyAmmo = nullptr;
     RE::TESObjectLIGH* ThrowableWeaponLight = nullptr;
 
-    AsyncUtil::GameTime placeWeaponUpdate;
-    std::unordered_map<RE::Projectile*, std::unique_ptr<ThrownWeapon>> thrownWeapons;
+    using ThrownWeapons = std::unordered_map<RE::Projectile*, std::unique_ptr<ThrownWeapon>>;
+    ThrownWeapons thrownWeapons;
     std::vector<ThrownWeapon*> updateBuffer;
     std::vector<std::pair<std::uint64_t, std::unique_ptr<ThrownWeapon>>> retiredThrownWeapons;
     std::uint64_t updateCounter = 0;
     ThrownWeapon* lastThrownWeapon = nullptr;
     bool isCountless = false;
+
+    AsyncUtil::GameTime placeWeaponUpdate;
 };

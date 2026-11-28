@@ -337,7 +337,7 @@ std::optional<bool> APIs::Request()
 //      else spdlog::error("TDM API failed to load");
 //  }
     if (!precision) {
-        precision = reinterpret_cast<PRECISION_API::IVPrecision4*>(PRECISION_API::RequestPluginAPI(PRECISION_API::InterfaceVersion::V4));
+        precision = reinterpret_cast<PRECISION_API::IVPrecision5*>(PRECISION_API::RequestPluginAPI(PRECISION_API::InterfaceVersion::V5));
         if (precision) {
             result = true;
             spdlog::info("Requesting Precision API ok");

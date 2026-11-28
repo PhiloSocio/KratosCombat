@@ -3,6 +3,7 @@
 /*
 * For modders: Copy this file into your own project if you wish to use this API
 */
+
 namespace PRECISION_API
 {
 	constexpr const auto PrecisionPluginName = "Precision";
@@ -13,7 +14,8 @@ namespace PRECISION_API
 		V1,
 		V2,
 		V3,
-		V4
+		V4,
+		V5
 	};
 
 	// Error types that may be returned by Precision
@@ -176,7 +178,8 @@ namespace PRECISION_API
 		std::optional<RE::NiPoint3> groundShake;
 		std::optional<TrailOverride> trailOverride;
 	};
-	
+
+
 	enum class CollisionFilterComparisonResult : uint8_t
 	{
 		Continue,  // Do not affect whether the two objects should collide
@@ -432,33 +435,19 @@ namespace PRECISION_API
 		/// <param name="a_impulseMult">Impulse strength multiplier</param>
 		virtual void ApplyHitImpulse2(RE::ActorHandle a_targetActorHandle, RE::ActorHandle a_sourceActorHandle, RE::hkpRigidBody* a_rigidBody, const RE::NiPoint3& a_hitVelocity, const RE::hkVector4& a_hitPosition, float a_impulseMult) noexcept = 0;
 
-		/// <summary>
-		/// Adds a trail to the node.
-		/// </summary>
-		/// <param name="a_trailParentNode">Node that trail will follow</param>
-		/// <param name="a_sourceActorHandle">Source actor</param>
-		/// <param name="a_sourceActorParentCell">Source actor cell</param>
-		/// <param name="a_weaponItem">Weapon</param>
-		/// <param name="a_bIsLeftHand">Is left hand object?</param>
-		/// <param name="a_bTrailUseTrueLength">Is trail use true lenght?</param>
-		/// <param name="a_trailOverride">Trail override</param>
-		virtual void AddAttackTrail(RE::NiNode* a_trailParentNode, RE::ActorHandle a_sourceActorHandle, RE::TESObjectCELL* a_sourceActorParentCell, RE::InventoryEntryData* a_weaponItem, bool a_bIsLeftHand, bool a_bTrailUseTrueLength, std::optional<TrailOverride> a_trailOverride) noexcept = 0;
+	};
 
+	class IVPrecision5 : public IVPrecision4
+	{
+	public:
 		/// <summary>
 		/// Adds a trail to the node.
 		/// </summary>
 		/// <param name="a_trailParentNode">Node that trail will follow</param>
-		/// <param name="a_sourceActorHandle">Source actor</param>
-		/// <param name="a_sourceActorParentCell">Source actor cell</param>
-		/// <param name="a_projectile">Projectile</param>
+		/// <param name="a_parentCell">Parent cell</param>
 		/// <param name="a_trailOverride">Trail override</param>
 		/// <param name="a_transformOverride">Transform override</param>
-		virtual void AddTrailEffect(RE::NiNode* a_trailParentNode, RE::TESObjectCELL* a_sourceActorParentCell, std::optional<TrailOverride> a_trailOverride, std::optional<TrailTransformOverride> a_transformOverride) noexcept = 0;
-
-		virtual void AddAttackCollision(RE::ActorHandle a_actorHandle, const RE::BSAnimationGraphEvent a_event) noexcept = 0;
-		virtual void AddNodeCollision(RE::ActorHandle a_actorHandle, RE::NiNode* a_node, CollisionDefinition& a_collisionDefinition, std::optional<TrailTransformOverride> a_transformOverride) noexcept = 0;
-		virtual bool RemoveAttackCollision(RE::ActorHandle a_actorHandle, const CollisionDefinition& a_collisionDefinition) noexcept = 0;
-		virtual bool RemoveNodeCollision(RE::ActorHandle a_actorHandle, const CollisionDefinition& a_collisionDefinition) noexcept = 0;
+		virtual void AddTrailEffect(RE::NiNode* a_trailParentNode, RE::TESObjectCELL* a_parentCell, std::optional<TrailOverride> a_trailOverride, std::optional<TrailTransformOverride> a_transformOverride) noexcept = 0;
 	};
 
 	typedef void* (*_RequestPluginAPI)(const InterfaceVersion interfaceVersion);

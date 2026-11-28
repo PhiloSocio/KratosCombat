@@ -176,7 +176,7 @@ class APIs
 public:
 //  static inline TDM_API::IVTDM1* tdm = nullptr;
 //  static inline TDM_API::APIResult tdmResult;
-    static inline PRECISION_API::IVPrecision4* precision = nullptr;
+    static inline PRECISION_API::IVPrecision5* precision = nullptr;
     static inline PRECISION_API::APIResult precisionResult;
 
     static std::optional<bool> Request();

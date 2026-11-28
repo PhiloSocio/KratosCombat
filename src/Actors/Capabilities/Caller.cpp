@@ -24,10 +24,8 @@ void Caller::CallWeapon(SmartRelicWeapon* a_weaponToCall)
             } else {
                 spdlog::info("{} has failed to call {}", parent->GetActor()->GetName(), weaponToCall->weap->fullName);
             }
-            if (success) {
-                auto& rHandBone = parent->GetRHandBone();
-                weaponToCall->GetSoundManager().PlayCallingHandSounds(reinterpret_cast<RE::NiAVObject**>(&rHandBone));
-            }
+            auto& rHandBone = parent->GetRHandBone();
+            weaponToCall->GetSoundManager().PlayCallingHandSounds(reinterpret_cast<RE::NiAVObject**>(&rHandBone));
         } else {
             spdlog::info("no callable weapon found!");
         }
@@ -37,6 +35,7 @@ RelicWeapon* Caller::FindCallableRelic() const noexcept
 {
     RelicWeapon* bestOption = nullptr;
     if (const auto& knownRelics = parent->GetKnownRelics(); !knownRelics.empty()) {
+        std::vector<CallableOption> options;
         for (const auto& relicID : knownRelics) {   //  the list starts from less recent relic to the most recent relic
             auto relic = RelicManager::GetSingleton()->GetActiveRelic(relicID);
             spdlog::debug("0");
@@ -46,16 +45,16 @@ RelicWeapon* Caller::FindCallableRelic() const noexcept
             if (owner && owner == parent) {
                 if (const auto thrownRelic = relic->As<ThrowableRelicWeapon>(); thrownRelic && !relic->GetCarrier() && thrownRelic->HasActiveThrownWeapon()) {
                     spdlog::debug("2");
-                    bestOption = relic;
-                    break;
+                    options.emplace_back(relic, CallableOption::State::kIdle);
+                    continue;   //  break;
                 } else if (auto wielder = relic->GetWielder()) {
                     if (wielder == parent) {
                         spdlog::error("WEIRD! Caller {} already equipping {}. This should never happen.", parent->GetActor()->GetName(), relic->weap->GetFullName());
                         continue;
                     } else if (alterationLevel > wielder->meleeSkill * 2.f) {
                         spdlog::debug("3");
-                        bestOption = relic;
-                        break;
+                        options.emplace_back(relic, CallableOption::State::kStolen);
+                        continue;   //  break;
                     }
                 } else {
                     spdlog::error("WEIRD! {} is owned by {} and it's equipped. This should never happen.", relic->weap->GetFullName(), parent->GetActor()->GetName());
@@ -66,27 +65,33 @@ RelicWeapon* Caller::FindCallableRelic() const noexcept
                     continue;
                 } else if (alterationLevel > wielder->meleeSkill * 3.f) {
                     spdlog::debug("4");
-                    bestOption = relic;
-                    break;
+                    options.emplace_back(relic, CallableOption::State::kStealing);
+                    continue;   //  break;
                 }
             } else if (const auto thrownRelic = relic->As<ThrowableRelicWeapon>()) {
                 spdlog::debug("5");
                 if (!relic->GetCarrier() && thrownRelic->HasActiveThrownWeapon()) {
-                    bestOption = relic;
-                    break;
+                    options.emplace_back(relic, CallableOption::State::kAbandoned);
+                    continue;   //  break;
                 } else if (relic->GetCarrier() != parent) {
-                    bestOption = relic;
+                    options.emplace_back(relic, CallableOption::State::kStealing);
                     continue;
                 } else if (relic->GetCarrier()) {
-                    bestOption = relic;
+                    options.emplace_back(relic, CallableOption::State::kSheathed);
                     continue;
                 }
             } else {
                 spdlog::debug("6");
-                bestOption = relic;
                 continue;
             }
         }
+
+        std::sort(options.begin(), options.end(), 
+            [&](const auto& a, const auto& b) {
+                return a.state > b.state;
+            }
+        );
+        bestOption = options.front().weapon;
     } return bestOption;
 }
 RelicWeapon* Caller::GetCallableRelic() noexcept
