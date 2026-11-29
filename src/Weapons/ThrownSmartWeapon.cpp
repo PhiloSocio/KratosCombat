@@ -158,7 +158,10 @@ bool ThrownSmartWeapon::Call(Caller* a_caller, const bool a_justDestroy, std::op
                 this->Call(caller);
         });
         projState = ProjectileState::kTransition;
-        SetState(RelicWeaponState::Type::kArriving);
+        if (auto delayedProjectile = projectileHandle.get().get();
+            delayedProjectile && !isDestroyed.load(std::memory_order_acquire) &&
+            !delayedProjectile->GetProjectileRuntimeData().flags.all(RE::Projectile::Flags::kDestroyed))
+            SetState(RelicWeaponState::Type::kArriving);
         return false;
     }
 
@@ -219,13 +222,11 @@ bool ThrownSmartWeapon::Call(Caller* a_caller, const bool a_justDestroy, std::op
                 return false;
         //    currentReference->Disable();
 
-            if (IsArriving()) {
-                if (projState == ProjectileState::kTransition) {
-                    projState = ProjectileState::kNone;
-                }
-            } else {
+            if (!IsArriving())
                 SetState(RelicWeaponState::Type::kArriving);
-            }
+            if (projState == ProjectileState::kTransition)
+                projState = ProjectileState::kNone;
+
             spdlog::info("{} is arriving to {}...", weap->GetFullName(), callerActor->GetDisplayFullName());
 
             projectileModel.reset();
@@ -244,13 +245,11 @@ bool ThrownSmartWeapon::Call(Caller* a_caller, const bool a_justDestroy, std::op
     } else if (projectile) {
         spdlog::debug("the projectile is already active, changing its state to arriving state...");
         SetThrowState(ThrowState::kNone);
-        if (IsArriving()) {
-            if (projState == ProjectileState::kTransition) {
-                projState = ProjectileState::kNone;
-            }
-        } else {
+        if (!IsArriving())
             SetState(RelicWeaponState::Type::kArriving);
-        }
+        if (projState == ProjectileState::kTransition) 
+            projState = ProjectileState::kNone;
+
         spdlog::info("{} is arriving to {}...", weap->GetFullName(), callerActor->GetDisplayFullName());
     }
 

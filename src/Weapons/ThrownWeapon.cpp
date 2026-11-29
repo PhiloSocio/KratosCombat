@@ -143,10 +143,10 @@ void ThrownWeapon::InitiateModel() noexcept
                 replacedProjectileModel->local = RE::NiTransform();
                 weaponParentNode->local = RE::NiTransform();
                 weaponParentNode->AttachChild(replacedProjectileModel.get(), false);
-                ObjectUtil::Node::Collision::ReplaceRigidBody(projectileModel.get(), ObjectUtil::Node::Collision::GetRigidBody(replacedProjectileModel.get()));
-            //    ObjectUtil::Node::Collision::ReplaceCollisionObject(weaponParentNode, replacedProjectileModel->collisionObject);
+                ObjectUtil::Node::ReplaceRigidBody(projectileModel.get(), ObjectUtil::Node::GetRigidBody(replacedProjectileModel.get()));
+            //    ObjectUtil::Node::ReplaceCollisionObject(weaponParentNode, replacedProjectileModel->collisionObject);
 
-            //    ObjectUtil::Node::Collision::RemoveCollisionObject(weaponParentNode);
+            //    ObjectUtil::Node::RemoveCollisionObject(weaponParentNode);
 
             //    projectileModel->collisionObject = replacedProjectileModel->collisionObject;
             //    spdlog::debug("projectileModel: {}, child1: {}, childofchild1 {}", projectileModel->name.c_str(), projectileModel->children[0]->name.c_str(), projectileModel->children[0]->AsNode()->children[0]->name.c_str());
@@ -261,44 +261,43 @@ void ThrownWeapon::UpdateTranslation(const float a_delta, const float a_livingTi
 }
 void ThrownWeapon::FadeTrail()
 {
-    if (trailRemoveUpdate.IsTimeToUpdate()) {
-        if (replacedProjectileModel) {
-            if (projectile && projState == ProjectileState::kHavok) {
-        //        auto& rtData = projectile->GetProjectileRuntimeData();
-                auto velocity = (replacedProjectileModel->world.translate - replacedProjectileModel->previousWorld.translate) / *g_deltaTime;
-                auto speed = velocity.Length();//rtData.linearVelocity.Length();
-                spdlog::debug("projectile trail fading... current speed: {}", speed);
-                if (speed != 0.f && speed < 669.f) {
-                    RemoveTrail();
-                    trailRemoveUpdate.Done();
-                }
-            } else {
-                RemoveTrail();
-                trailRemoveUpdate.Done();
-            }
+    if (!trailRemoveUpdate.IsTimeToUpdate()) return;
+
+    if (projectile && projState == ProjectileState::kHavok && replacedProjectileModel) {
+        auto velocity = ObjectUtil::Node::GetVelocity(replacedProjectileModel.get(), *g_deltaTime);
+        auto speed = velocity.Length();
+        spdlog::debug("projectile trail fading... current speed: {}", speed);
+        if (speed != 0.f && speed < 669.f) {
+            RemoveTrail();
+            trailRemoveUpdate.Done();
         }
+    } else {
+        RemoveTrail();
+        trailRemoveUpdate.Done();
     }
 }
 void ThrownWeapon::RemoveTrail()
 {
-    OnTrailDelete();
-    if (replacedProjectileModel) {
-        auto trailParentBone = trailData.trailParentNode.get();
-        if (trailParentBone && trailParentBone->parent == replacedProjectileModel.get()) {
-            replacedProjectileModel->DetachChild(trailParentBone);
-            _trailInitiated = false;
-            if (IsEquipped()) {
-                if (replacedProjectileModel->parent) {
-                    replacedProjectileModel->parent->DetachChild(replacedProjectileModel.get());
-                    replacedProjectileModel->parent = nullptr;
-                }
-                weaponParentNode.reset();
-                replacedProjectileModel.reset();
-            }
-        }
-        trailData.trailParentNode.reset();
-        spdlog::debug("{} projectile trail deleted", weap->GetFullName());
+    auto trailParentBone = trailData.trailParentNode.get();
+    if (trailParentBone && replacedProjectileModel && trailParentBone->parent == replacedProjectileModel.get()) {
+        replacedProjectileModel->DetachChild(trailParentBone);
     }
+    trailData.trailParentNode.reset();
+    _trailInitiated = false;
+
+    if (IsEquipped() || GetThrowState() == ThrowState::kArrived) {
+        if (replacedProjectileModel) {
+            if (replacedProjectileModel->parent) {
+                replacedProjectileModel->parent->DetachChild(replacedProjectileModel.get());
+                replacedProjectileModel->parent = nullptr;
+            }
+            replacedProjectileModel.reset();
+        }
+    }
+    OnTrailDelete();
+    if (IsEquipped() || GetThrowState() == ThrowState::kArrived)
+        weaponParentNode.reset();
+    spdlog::debug("{} projectile trail deleted", weap->GetFullName());
 }
 
 bool ThrownWeapon::Throw(Thrower* a_thrower, const RotationType a_rotationType, std::optional<ProjectileRot> a_pRot, std::optional<RE::NiPoint3> a_origin, const ThrowType a_throwType, const float a_chargeDuration)
@@ -445,7 +444,7 @@ bool ThrownWeapon::Throw(Thrower* a_thrower, const RotationType a_rotationType, 
             auto copyWeaponModelSterilizedObj = weaponBone->Clone();
             auto copyWeaponModelSterilized = copyWeaponModelSterilizedObj ? copyWeaponModelSterilizedObj->AsNode() : static_cast<RE::NiAVObject*>(copyWeaponModelSterilizedObj);
             if (copyWeaponModelSterilized) {
-            //    ObjectUtil::Node::Collision::RemoveCollisionObject(copyWeaponModelSterilized);
+            //    ObjectUtil::Node::RemoveCollisionObject(copyWeaponModelSterilized);
                 weaponModelSterilizedCopy.reset(copyWeaponModelSterilized->AsNode());
                 if (weaponModelSterilizedCopy) {
                     weaponModelSterilizedCopy->local = RE::NiTransform();
@@ -590,12 +589,12 @@ void ThrownWeapon::ResetProjectile()
         weapon.UnhookProjectile(current);
         if (projectileHandle.get().get() == current)
             current->Kill();
-        projectileModel.reset();
-        projectileHandle.reset();
-        projectile = nullptr;
-        isDestroyed.store(true, std::memory_order_release);
-        destructionHandled = true;
     }
+    projectileModel.reset();
+    projectileHandle.reset();
+    projectile = nullptr;
+    isDestroyed.store(true, std::memory_order_release);
+    destructionHandled = true;
 }
 void ThrownWeapon::Update(float a_delta)
 {

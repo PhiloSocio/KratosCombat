@@ -748,7 +748,7 @@ namespace MathUtil
             return a_radian * 57.295779513f;
         }
 
-        static NiPoint3 ToRadianVector(const float x, const float y, const float z)
+        [[nodiscard]] static NiPoint3 ToRadianVector(const float x, const float y, const float z) noexcept
         {
             RE::NiPoint3 rotationVector{ 0.f, 0.f, 0.f };
 
@@ -758,7 +758,7 @@ namespace MathUtil
             return rotationVector; 
         }
 
-        static float NormalAbsoluteAngle(float a_angle)
+        [[nodiscard]] static float NormalAbsoluteAngle(float a_angle) noexcept
         {
             while (a_angle < 0)
                 a_angle += TWO_PI;
@@ -767,7 +767,7 @@ namespace MathUtil
             return a_angle;
         }
 
-        static float NormalRelativeAngle(float a_angle)
+        [[nodiscard]] static float NormalRelativeAngle(float a_angle) noexcept
         {
             while (a_angle > PI)
                 a_angle -= TWO_PI;
@@ -776,7 +776,7 @@ namespace MathUtil
             return a_angle;
         }
 
-        static float NormalizeSignedAngle(float a_angle)
+        [[nodiscard]] static float NormalizeSignedAngle(float a_angle) noexcept
         {
             while (a_angle < -PI)
                 a_angle += TWO_PI;
@@ -1376,73 +1376,76 @@ namespace ObjectUtil
 
     struct Node
     {
-        struct Collision
+        [[nodiscard]] static RE::bhkRigidBody* GetRigidBody(const RE::NiAVObject* a_object)
         {
-            [[nodiscard]] static RE::bhkRigidBody* GetRigidBody(const RE::NiAVObject* a_object)
-            {
-                if (!a_object) return nullptr;
+            if (!a_object) return nullptr;
 
-                if (auto collisionObject = a_object->GetCollisionObject()) {
-                    return collisionObject->GetRigidBody();
-                }
-                return nullptr;
+            if (auto collisionObject = a_object->GetCollisionObject()) {
+                return collisionObject->GetRigidBody();
             }
-            static void ReplaceRigidBody(const RE::NiAVObject* a_object, const RE::bhkRigidBody* a_rigidBody)
-            {
-                if (auto rigidBody = GetRigidBody(a_object); rigidBody && a_rigidBody) {
-                    *rigidBody = *a_rigidBody;
-                }
+            return nullptr;
+        }
+        static void ReplaceRigidBody(const RE::NiAVObject* a_object, const RE::bhkRigidBody* a_rigidBody)
+        {
+            if (auto rigidBody = GetRigidBody(a_object); rigidBody && a_rigidBody) {
+                *rigidBody = *a_rigidBody;
             }
-            static void RemoveCollisionObject(RE::NiAVObject* a_object)
-            {
-                if (a_object) {
-                    DisableCollision(a_object);
-                    a_object->collisionObject.reset();
-                }
+        }
+        static void RemoveCollisionObject(RE::NiAVObject* a_object)
+        {
+            if (a_object) {
+                DisableCollision(a_object);
+                a_object->collisionObject.reset();
             }
-            static void DisableCollision(RE::NiAVObject* a_object)
-            {
-                if (a_object) {
-                    a_object->RemoveExtraData("BSX");
-                    a_object->RemoveExtraData("BSXFlags");
-                    if (a_object->GetCollisionObject())
-                        a_object->GetCollisionObject()->flags.reset(RE::bhkCollisionObject::Flag::kActive);
-                }
+        }
+        static void DisableCollision(RE::NiAVObject* a_object)
+        {
+            if (a_object) {
+                a_object->RemoveExtraData("BSX");
+                a_object->RemoveExtraData("BSXFlags");
+                if (a_object->GetCollisionObject())
+                    a_object->GetCollisionObject()->flags.reset(RE::bhkCollisionObject::Flag::kActive);
             }
-            static void ReplaceCollisionObject(RE::NiAVObject* a_object, RE::NiPointer<RE::NiCollisionObject>& a_collisionObject)
-            {
-                if (a_object) {
-                    if (a_object->GetCollisionObject())
-                        a_object->collisionObject = a_collisionObject;
-                }
+        }
+        static void ReplaceCollisionObject(RE::NiAVObject* a_object, RE::NiPointer<RE::NiCollisionObject>& a_collisionObject)
+        {
+            if (a_object) {
+                if (a_object->GetCollisionObject())
+                    a_object->collisionObject = a_collisionObject;
             }
-            static bool ToggleMeshCollision(RE::NiAVObject* root,RE::bhkWorld* world, bool collisionState)
-            {
-                constexpr auto no_collision_flag = static_cast<std::uint32_t>(RE::CFilter::Flags::kNoCollision);
-                if (root && world) {
-                    
-                        RE::BSWriteLockGuard locker(world->worldLock);
+        }
+        static bool ToggleMeshCollision(RE::NiAVObject* root, RE::bhkWorld* world, bool collisionState)
+        {
+            constexpr auto no_collision_flag = static_cast<std::uint32_t>(RE::CFilter::Flags::kNoCollision);
+            if (root && world) {
+                
+                    RE::BSWriteLockGuard locker(world->worldLock);
 
-                        RE::BSVisit::TraverseScenegraphCollision(root, [&](RE::bhkNiCollisionObject* a_col) -> RE::BSVisit::BSVisitControl {
-                            if (auto hkpBody = a_col->body ? static_cast<RE::hkpWorldObject*>(a_col->body->referencedObject.get()) : nullptr; hkpBody) {
-                                auto& filter = hkpBody->collidable.broadPhaseHandle.collisionFilterInfo.filter;
-                                if (!collisionState) {
-                                    filter |= no_collision_flag;
-                                } else {
-                                    filter &= ~no_collision_flag;
-                                }
+                    RE::BSVisit::TraverseScenegraphCollision(root, [&](RE::bhkNiCollisionObject* a_col) -> RE::BSVisit::BSVisitControl {
+                        if (auto hkpBody = a_col->body ? static_cast<RE::hkpWorldObject*>(a_col->body->referencedObject.get()) : nullptr; hkpBody) {
+                            auto& filter = hkpBody->collidable.broadPhaseHandle.collisionFilterInfo.filter;
+                            if (!collisionState) {
+                                filter |= no_collision_flag;
+                            } else {
+                                filter &= ~no_collision_flag;
                             }
-                            return RE::BSVisit::BSVisitControl::kContinue;
-                        });
-                }
-                else 
-                {
-                    return false;
-                }
-                return true;
+                        }
+                        return RE::BSVisit::BSVisitControl::kContinue;
+                    });
             }
-        };
-        static float GetLength(RE::NiAVObject* a_node)
+            else 
+            {
+                return false;
+            }
+            return true;
+        }
+        [[nodiscard]] static RE::NiPoint3 GetVelocity(RE::NiAVObject* a_object, const float a_delta) noexcept
+        {
+            return a_object
+                ? (a_object->world.translate - a_object->previousWorld.translate) / a_delta
+                : RE::NiPoint3();
+        }
+        [[nodiscard]] static float GetLength(RE::NiAVObject* a_node) noexcept
         {
             float length = 0.f;
             if (a_node) {
@@ -1450,7 +1453,7 @@ namespace ObjectUtil
             } return length;
         }
 
-        static RE::NiTransform GetLocalTransform(RE::NiAVObject* a_node, const RE::NiTransform& a_worldTransform, bool a_bUseOldParentTransform = false)    //  from ersh precision
+        [[nodiscard]] static RE::NiTransform GetLocalTransform(RE::NiAVObject* a_node, const RE::NiTransform& a_worldTransform, bool a_bUseOldParentTransform = false) noexcept
         {
             RE::NiPointer<RE::NiNode> parent(a_node->parent);
             if (parent) {
@@ -1460,7 +1463,7 @@ namespace ObjectUtil
             return a_worldTransform;
         }
 
-        static void UpdateNodeTransformLocal(RE::NiAVObject* node, const RE::NiTransform& world)
+        static void UpdateNodeTransformLocal(RE::NiAVObject* node, const RE::NiTransform& world) noexcept
         {
             if (!node || !node->parent)
                 return;
@@ -1505,7 +1508,7 @@ namespace ObjectUtil
                 if (!current->collisionObject)
                     continue;
 
-                auto collisionObject = Collision::GetRigidBody(current);
+                auto collisionObject = GetRigidBody(current);
 
                 if (!collisionObject)
                     continue;
@@ -1518,7 +1521,7 @@ namespace ObjectUtil
 
             return nullptr;
         }
-        static  bool GetCapsuleParams(RE::NiAVObject* a_object, Capsule& a_outCapsule, const bool a_checkParents = false)
+        static bool GetCapsuleParams(RE::NiAVObject* a_object, Capsule& a_outCapsule, const bool a_checkParents = false)
         {
             if (a_checkParents) {
                 if (auto hkpRigidBody = GetHKPRigidBody(a_object)) {
