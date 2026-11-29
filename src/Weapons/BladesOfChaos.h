@@ -1,53 +1,18 @@
 #pragma once
-#include "util.h"
+
+#include "Weapons/RelicWeapon.h"
 #include "settings.h"
 
-class BladeOfChaos
+class BladesOfChaos : public RelicWeapon
 {
 public:
-    static  BladeOfChaos* GetSingleton() {static BladeOfChaos singleton; return &singleton;}
-    bool Initialize();
+    explicit BladesOfChaos(RE::TESBoundObject* a_object);
 
-    enum class WeaponState : std::uint_fast8_t {
-        kNone = 0,
-        kChainClose = 1,
-        kChainOpen = 2
-    };
+    bool Initialize() override;
+    void Update() override {}
+    bool Charge(const uint8_t = 1u, const float = 1.5f, const uint8_t = 3u, const uint8_t = 15u) override { return false; }
+    bool ResetCharge(float*, const float, const bool = false, const bool = false) override { return false; }
+    void OnMenuOpenCloseEvent(const bool) override {}
 
-    struct Data {
-        RE::TESObjectWEAP* weap     = nullptr;
-        RE::TESObjectWEAP* weapL    = nullptr;
-        RE::EnchantmentItem* ench   = nullptr;
-        RE::AlchemyItem* poison     = nullptr;
-        RE::NiAVObject* weaponModel = nullptr;
-        RE::NiAVObject* weaponModelL= nullptr;
-        RE::NiNode* stuckedBone     = nullptr;
-        RE::Actor* stuckedActor     = nullptr;
-        RE::NiNode* stuckedBoneL    = nullptr;
-        RE::Actor* stuckedActorL    = nullptr;
-        float* enchMag              = nullptr;
-        float defaultEnchMag;
-        float damage            = 0.f;
-    };
-    Data data;
-
-    void    Update(const float a_delta) {_lastChargeTime = AsyncUtil::GameTime::GetEngineTime();}
-    void    SetWeaponState(const WeaponState a_weaponState);
-    WeaponState GetWeaponState() const;
-    bool    IsScorching() const {return _isScorching;}
-    void    SetIsScorching(const bool a_isScorching = true) {_isScorching = a_isScorching; RE::PlayerCharacter::GetSingleton()->SetGraphVariableBool("bIsScorching", a_isScorching);}
-    float   GetScorchingSpeed();
-    void    SetScorchingSpeed(const float a_speed, const bool a_forced = false);
-    void    BuffScorchingSpeed(const float a_buff = 0.05f, const bool a_forced = false);
-    void    DeBuffScorchingSpeed();
-    bool    IsQueueEnd();
-    void    HideChains(const bool a_hide = true);
-private:
-    WeaponState weaponState;
-    bool    _isChainHidden = false;
-    bool    _isScorching = false;
-    float   _fScorchingSpeed = 0.5f;
-    float   _lastChargeTime;
+    RelicType GetType() const override { return RelicType::kBladesOfChaos; }
 };
-
-using wStateB = BladeOfChaos::WeaponState;

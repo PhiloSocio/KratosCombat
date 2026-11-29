@@ -111,7 +111,7 @@ public:
         auto ieData = a_actor->GetEquippedEntryData(a_isLeft);
         if (!ieData || !ieData->object) return std::nullopt;
 
-        auto* obj    = ieData->object;
+        auto obj    = ieData->object;
         auto  formID = obj->formID;
         if (formID == 0) return std::nullopt;
 
@@ -257,10 +257,68 @@ public:
     void OnConfigClose()
     {
         if (auto player = RE::PlayerCharacter::GetSingleton(); player && GetOrInitializePlayer() && Config::SpecialWeapon) {
-            const auto mcmSelectedRelic = (RelicType)(uint8_t)Config::SpecialWeapon->value;
+            const auto mcmSelectedRelic = static_cast<RelicType>(static_cast<std::uint8_t>(Config::SpecialWeapon->value));
             const auto rObject = player->GetEquippedObject(false);
+            const auto lObject = player->GetEquippedObject(true);
             const auto rWeapon = rObject ? rObject->As<RE::TESObjectWEAP>() : nullptr;
-            RelicWeapon* relic = nullptr;
+            const auto lWeapon = lObject ? lObject->As<RE::TESObjectWEAP>() : nullptr;
+            auto playerActor = GetPlayer();
+            if (!playerActor) return;
+
+            auto unregisterRelic = [&](const RelicIdentity a_identity) {
+                if (a_identity == 0x0) return;
+                auto it = activeRelics.find(a_identity);
+                if (it == activeRelics.end()) return;
+
+                if (it->second) {
+                    auto relic = it->second.get();
+                    if (auto thrownWeapon = relic->As<ThrowableRelicWeapon>())
+                        thrownWeapon->ResetProjectile();
+                    if (auto wielder = relic->GetWielder()) {
+                        if (wielder->GetRightHandRelic() == relic)
+                            wielder->SetRightHandRelic(nullptr);
+                        if (wielder->GetLeftHandRelic() == relic)
+                            wielder->SetLeftHandRelic(nullptr);
+                    }
+                    relic->OnEquip(nullptr);
+                }
+                activeRelics.erase(it);
+            };
+
+            auto registerRelic = [&](RE::TESObjectWEAP* a_weapon, const bool a_isLeft, const RelicType a_type) -> RelicWeapon* {
+                if (!a_weapon) return nullptr;
+
+                const auto identity = GetOrCreateEquippedRelicIdentity(player, a_isLeft).value_or(0x0);
+                if (identity == 0x0) {
+                    spdlog::warn("could not obtain relic identity for {}", a_weapon->GetFullName());
+                    return nullptr;
+                }
+
+                auto it = activeRelics.find(identity);
+                if (it != activeRelics.end()) {
+                    if (it->second) {
+                        if (it->second->GetType() == a_type || a_isLeft)
+                            return it->second.get();
+                    }
+                    unregisterRelic(identity);
+                }
+
+                auto relicPtr = RelicFactory::Create(a_type, a_weapon);
+                if (!relicPtr) {
+                    spdlog::warn("failed to create relic type {}", static_cast<std::uint8_t>(a_type));
+                    return nullptr;
+                }
+
+                relicPtr->relicIdentity = identity;
+                relicPtr->OnEquip(playerActor);
+                relicPtr->SetOwner(playerActor);
+                auto relic = relicPtr.get();
+                activeRelics.emplace(identity, std::move(relicPtr));
+                spdlog::info("{} is registered by type {}", a_weapon->GetFullName(), static_cast<std::uint8_t>(a_type));
+                return relic;
+            };
+
+            RelicWeapon* rightRelic = nullptr;
             if (rWeapon) {
                 const auto identity = GetOrCreateEquippedRelicIdentity(player).value_or(0x0);
                 if (identity == 0x0) {
@@ -268,52 +326,30 @@ public:
                     return;
                 }
 
-                auto it = activeRelics.find(identity);
+                if (mcmSelectedRelic == RelicType::kNone)
+                    unregisterRelic(identity);
+                else
+                    rightRelic = registerRelic(rWeapon, false, mcmSelectedRelic);
+            }
 
-                if (mcmSelectedRelic == RelicType::kNone) {
-                    if (it != activeRelics.end()) {
-                        if (auto rRelic = it->second ? it->second.get() : nullptr) {
-                            if (auto thrownWeapon = rRelic ? rRelic->As<ThrowableRelicWeapon>() : nullptr) {
-                                thrownWeapon->ResetProjectile();
-                            }
-
-                            if (rRelic && rRelic->GetWielder())
-                                rRelic->GetWielder()->SetRightHandRelic(nullptr);
-                        }
-
-                        activeRelics.erase(it);
-                    }
-                    spdlog::info("unregistered relic {}", rWeapon->GetFullName());
-                    return;
-                }
-
-                if (it != activeRelics.end()) {
-                    if (it->second->GetType() == mcmSelectedRelic) {
-                        spdlog::info("{} is already registered by type {}", rWeapon->GetFullName(), (uint8_t)mcmSelectedRelic);
-                        return;
-                    }
-                    if (auto thrownWeapon = it->second ? it->second.get()->As<ThrowableRelicWeapon>() : nullptr) {
-                        thrownWeapon->ResetProjectile();
-                    }
-
-                    activeRelics.erase(it);
-                }
-
-                auto relicPtr = RelicFactory::Create(mcmSelectedRelic, rWeapon);
-                if (relicPtr) {
-                    relicPtr->relicIdentity = identity;
-                    relicPtr->OnEquip(GetPlayer());
-                    relicPtr->SetOwner(GetPlayer());
-                    relic = relicPtr.get();
-                    activeRelics.emplace(identity, std::move(relicPtr));
-                    spdlog::info("{} is registered by type {}", rWeapon->GetFullName(), (uint8_t)mcmSelectedRelic);
-                } else {
-                    spdlog::warn("failed to create relic type {}", (uint8_t)mcmSelectedRelic);
-                    activeRelics.erase(identity);
-                    GetPlayer()->OnEquip(nullptr);
+            RelicWeapon* leftRelic = playerActor->GetLeftHandRelic();
+            if (rWeapon) {
+                if (mcmSelectedRelic == RelicType::kBladesOfChaos && lWeapon) {
+                    leftRelic = registerRelic(lWeapon, true, RelicType::kBladesOfChaos);
+                } else if (leftRelic && leftRelic->GetType() == RelicType::kBladesOfChaos) {
+                    unregisterRelic(leftRelic->relicIdentity);
+                    leftRelic = nullptr;
                 }
             }
-            GetPlayer()->OnEquip(relic);
+
+            playerActor->OnEquip(rightRelic);
+            playerActor->SetLeftHandRelic(leftRelic);
+            if (leftRelic) {
+                playerActor->SetLastLeftHandRelic(leftRelic);
+                auto& knownRelics = playerActor->GetKnownRelics();
+                if (std::find(knownRelics.rbegin(), knownRelics.rend(), leftRelic->relicIdentity) == knownRelics.rend())
+                    knownRelics.emplace_back(leftRelic->relicIdentity);
+            }
         }
     }
     void OnPickUp(RE::Actor* a_actor, RE::TESBoundObject* a_object, std::int32_t a_count, RE::TESObjectREFR* a_fromRefr, RE::ExtraDataList* a_extraList)
@@ -350,14 +386,9 @@ public:
         if (!a_actor || !Config::SpecialWeapon) return;
         if (!a_object || !a_object->IsWeapon()) return;
 
-        uint8_t relicType = (uint8_t)RelicType::kNone;
-
-        if (a_actor->IsPlayer())
-            Config::SpecialWeapon->value = relicType;
-
         BaseActor* activeActor = a_actor->IsPlayerRef() ? GetOrInitializePlayer() : GetActiveActor(a_actor->GetHandle());
         if (!activeActor || !activeActor->IsValid()) {
-            if (a_actor->IsPlayerRef()){
+            if (a_actor->IsPlayerRef()) {
                 spdlog::warn("weird, {} player is not an active actor!", a_actor->GetName());
                 return;
             } else {
@@ -374,14 +405,13 @@ public:
         auto lWeapon = lObject ? lObject->As<RE::TESObjectWEAP>() : nullptr;
 
         if (rWeapon == a_object) {
-            auto relicID = GetRelicIdentity(a_actor, rWeapon, a_extraList).value_or(0x0);
+            const auto relicID = GetRelicIdentity(a_actor, rWeapon, a_extraList).value_or(0x0);
             if (relicID == 0x0) {
                 spdlog::warn("{} relic ID is not valid", rWeapon->GetFullName());
                 return;
             }
 
             auto it = activeRelics.find(relicID);
-
             activeRelic = it != activeRelics.end() && it->second ? it->second.get() : nullptr;
 
             if (activeRelic) {
@@ -394,49 +424,64 @@ public:
 
                 activeRelic->OnEquip(activeActor);
 
-                relicType = (uint8_t)activeRelic->GetType();
-
-                spdlog::info("{} type relic {} equipped by {}", relicType, activeRelic->weap->GetFullName(), a_actor->GetName());
+                spdlog::info("{} type relic {} equipped by {}", static_cast<std::uint8_t>(activeRelic->GetType()), activeRelic->weap->GetFullName(), a_actor->GetName());
 
                 auto& knownRelics = activeActor->GetKnownRelics();
-                if (std::find(knownRelics.rbegin(), knownRelics.rend(), relicID) == knownRelics.rend()) {
+                if (std::find(knownRelics.rbegin(), knownRelics.rend(), relicID) == knownRelics.rend())
                     knownRelics.emplace_back(relicID);
-                }
-                if (auto thrownWeapon = activeRelic->As<ThrowableRelicWeapon>()) {
+                if (auto thrownWeapon = activeRelic->As<ThrowableRelicWeapon>())
                     thrownWeapon->ResetProjectile();
-                }
             }
-        }
-        else if (lWeapon == a_object) {
-            // todo
-            return;
+        } else if (lWeapon == a_object) {
+            const auto relicID = GetRelicIdentity(a_actor, lWeapon, a_extraList).value_or(0x0);
+            if (relicID == 0x0) {
+                spdlog::warn("{} left-hand relic ID is not valid", lWeapon->GetFullName());
+                if (activeActor)
+                    activeActor->SetLeftHandRelic(nullptr);
+            } else {
+                auto it = activeRelics.find(relicID);
+                activeRelic = it != activeRelics.end() && it->second ? it->second.get() : nullptr;
+                if (activeRelic) {
+                    if (!activeActor)
+                        activeActor = a_actor->IsPlayerRef() ? GetOrInitializePlayer() : GetOrCreateActiveActor(a_actor->GetHandle());
+                    if (!activeActor || !activeActor->IsValid()) {
+                        spdlog::error("failed to get or initialize {}", a_actor->GetName());
+                        return;
+                    }
+
+                    activeRelic->OnEquip(activeActor);
+                    auto& knownRelics = activeActor->GetKnownRelics();
+                    if (std::find(knownRelics.rbegin(), knownRelics.rend(), relicID) == knownRelics.rend())
+                        knownRelics.emplace_back(relicID);
+                    if (auto thrownWeapon = activeRelic->As<ThrowableRelicWeapon>())
+                        thrownWeapon->ResetProjectile();
+                    spdlog::info("{} type relic {} equipped in left hand by {}", static_cast<std::uint8_t>(activeRelic->GetType()), activeRelic->weap->GetFullName(), a_actor->GetName());
+                }
+                if (activeActor)
+                    activeActor->SetLeftHandRelic(activeRelic);
+            }
         } else {
             spdlog::warn("weird, a weapon equipped some interesting node.");
-        //    activeActor->OnEquip(nullptr);
             return;
         }
 
-        if (a_actor->IsPlayer())
-            Config::SpecialWeapon->value = relicType;
-
         if (activeActor && activeActor->IsValid() && activeActor->IsInRage()) {
-            if (auto rager = activeActor->GetCapabilityAs<Rager>(); rager && !rager->IsWantFinishRage()) {
+            if (auto rager = activeActor->GetCapabilityAs<Rager>(); rager && !rager->IsWantFinishRage())
                 activeActor->EndRage(false, false, false);
-            }
         }
 
-        if (activeActor && activeActor->IsValid())
+        if (activeActor && activeActor->IsValid() && rWeapon == a_object)
             activeActor->OnEquip(activeRelic);
+
+        if (a_actor->IsPlayer()) {
+            const auto rightRelic = activeActor ? activeActor->GetRightHandRelic() : nullptr;
+            Config::SpecialWeapon->value = rightRelic ? static_cast<std::uint8_t>(rightRelic->GetType()) : static_cast<std::uint8_t>(RelicType::kNone);
+        }
     }
     void OnUnequip(RE::Actor* a_actor, RE::TESBoundObject* a_object, const RE::BGSEquipSlot* a_slotToReplace, RE::ExtraDataList* a_extraList)
     {
         if (!a_actor || !Config::SpecialWeapon) return;
         if (!a_object || !a_object->IsWeapon()) return;
-
-        uint8_t relicType = (uint8_t)RelicType::kNone;
-
-        if (a_actor->IsPlayer())
-            Config::SpecialWeapon->value = relicType;
 
         BaseActor* activeActor = a_actor->IsPlayerRef() ? GetOrInitializePlayer() : GetActiveActor(a_actor->GetHandle());
         if (!activeActor) {
@@ -444,15 +489,13 @@ public:
             return;
         }
 
-        RelicWeapon* activeRelic = nullptr;
-
         auto rObject = a_actor->GetEquippedObject(false);
         auto lObject = a_actor->GetEquippedObject(true);
         auto rWeapon = rObject ? rObject->As<RE::TESObjectWEAP>() : nullptr;
         auto lWeapon = lObject ? lObject->As<RE::TESObjectWEAP>() : nullptr;
 
         if (rWeapon == a_object) {
-            auto relicID = GetRelicIdentity(a_actor, rWeapon, a_extraList).value_or(0x0);
+            const auto relicID = GetRelicIdentity(a_actor, rWeapon, a_extraList).value_or(0x0);
             if (relicID == 0x0) {
                 spdlog::warn("OnUnequip: {} is not relic", rWeapon->GetFullName());
                 activeActor->OnEquip(nullptr);
@@ -460,27 +503,33 @@ public:
             }
 
             auto it = activeRelics.find(relicID);
-
-            activeRelic = it != activeRelics.end() && it->second ? it->second.get() : nullptr;
-
+            auto activeRelic = it != activeRelics.end() && it->second ? it->second.get() : nullptr;
             if (activeRelic) {
                 activeRelic->OnEquip(nullptr);
-
-                relicType = (uint8_t)activeRelic->GetType();
-
                 a_slotToReplace = nullptr;
-
-                spdlog::debug("{} type relic {} unequipped by {}", relicType, activeRelic->weap->GetFullName(), a_actor->GetName());
+                spdlog::debug("{} type relic {} unequipped by {}", static_cast<std::uint8_t>(activeRelic->GetType()), activeRelic->weap->GetFullName(), a_actor->GetName());
             } else {
                 spdlog::warn("weird, {} is not in the active relics list", rWeapon->GetFullName());
             }
+            activeActor->OnEquip(nullptr);
         } else if (lWeapon == a_object) {
-            // only for blades of chaos
+            const auto relicID = GetRelicIdentity(a_actor, lWeapon, a_extraList).value_or(0x0);
+            if (relicID != 0x0) {
+                auto it = activeRelics.find(relicID);
+                if (it != activeRelics.end() && it->second) {
+                    it->second->OnEquip(nullptr);
+                    spdlog::debug("{} type relic {} unequipped from left hand by {}", static_cast<std::uint8_t>(it->second->GetType()), it->second->weap->GetFullName(), a_actor->GetName());
+                }
+            }
+            activeActor->SetLeftHandRelic(nullptr);
         } else {
             spdlog::warn("weird, a weapon unequipped some interesting node.");
         }
 
-        activeActor->OnEquip(nullptr);
+        if (a_actor->IsPlayer()) {
+            const auto rightRelic = activeActor->GetRightHandRelic();
+            Config::SpecialWeapon->value = rightRelic ? static_cast<std::uint8_t>(rightRelic->GetType()) : static_cast<std::uint8_t>(RelicType::kNone);
+        }
     }
     void BeforeDamage(RE::Actor* a_target, RE::HitData& a_this)
     {
@@ -700,8 +749,8 @@ private:
                 continue;
             }
 
-            auto* form = RE::TESForm::LookupByID(resolvedFormID);
-            auto* weapon = form ? form->As<RE::TESObjectWEAP>() : nullptr;
+            auto form = RE::TESForm::LookupByID(resolvedFormID);
+            auto weapon = form ? form->As<RE::TESObjectWEAP>() : nullptr;
 
             if (!weapon) {
                 unresolved = true;
@@ -738,9 +787,9 @@ private:
             if (saved.owner != 0x0) {
                 RE::FormID resolvedOwnerID = 0;
                 if (a_serialization->ResolveFormID(saved.owner, resolvedOwnerID)) {
-                    if (auto* form = RE::TESForm::LookupByID(resolvedOwnerID); form) {
-                        if (auto* ownerActor = form->As<RE::Actor>(); ownerActor) {
-                            auto* ownerBase = ownerActor->IsPlayerRef()
+                    if (auto form = RE::TESForm::LookupByID(resolvedOwnerID); form) {
+                        if (auto ownerActor = form->As<RE::Actor>(); ownerActor) {
+                            auto ownerBase = ownerActor->IsPlayerRef()
                                 ? GetOrInitializePlayer()
                                 : GetOrCreateActiveActor(ownerActor->GetHandle());
                             if (ownerBase) {
@@ -1001,7 +1050,7 @@ private:
             const auto key = MakeSavedRelicKey(*relic);
 
             RE::FormID ownerFormID = 0x0;
-            if (auto* ownerBase = relic->GetOwner(); ownerBase && ownerBase->GetActor())
+            if (auto ownerBase = relic->GetOwner(); ownerBase && ownerBase->GetActor())
                 ownerFormID = ownerBase->GetActor()->formID;
 
             if (!a_intfc->WriteRecordData(key.baseFormID) ||
