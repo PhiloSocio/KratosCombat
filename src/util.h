@@ -354,21 +354,29 @@ namespace ExtraDataUtil //  huge thanks to D7ry
     X(RE::ExtraEnchantment,      ExtraDataType::kEnchantment)       \
     X(RE::ExtraTextDisplayData,  ExtraDataType::kTextDisplayData)
 
-    inline RE::ExtraDataList* InitExtraDataList(RE::ExtraDataList* a_list)
+    inline void FreeExtraDataList(RE::ExtraDataList* a_list)
+    {
+        if (!a_list) return;
+
+        a_list->~ExtraDataList(); 
+        RE::MemoryManager::GetSingleton()->Deallocate(a_list, false);
+    }
+    [[nodiscard]] inline RE::ExtraDataList* InitExtraDataList(RE::ExtraDataList* a_list)
     {
         using func_t = RE::ExtraDataList* (*)(RE::ExtraDataList*);
         REL::Relocation<func_t> func{ RELOCATION_ID(11437, 11583) };
         return func(a_list);
     }
-    inline RE::ExtraDataList* CreateExtraDataList()
+    [[nodiscard]] inline RE::ExtraDataList* CreateExtraDataList()
     {
-        auto* memoryManager = RE::MemoryManager::GetSingleton();
-        auto* newList = static_cast<RE::ExtraDataList*>(memoryManager->Allocate(sizeof(RE::ExtraDataList), 0, false));
-        if (newList) {
-            std::memset(newList, 0, sizeof(RE::ExtraDataList));
-            InitExtraDataList(newList);
-        }
-        return newList;
+    //    auto* memoryManager = RE::MemoryManager::GetSingleton();
+    //    auto* newList = static_cast<RE::ExtraDataList*>(memoryManager->Allocate(sizeof(RE::ExtraDataList), 0, false));
+    //    if (newList) {
+    //        std::memset(newList, 0, sizeof(RE::ExtraDataList));
+    //        InitExtraDataList(newList);
+    //    }
+    //    return newList;
+        return new RE::ExtraDataList();
     }
 /*
     inline RE::ExtraDataList* DeepCopyExtraDataList(const RE::ExtraDataList* a_xListToCopy)
@@ -405,7 +413,7 @@ namespace ExtraDataUtil //  huge thanks to D7ry
         return newList;
     }
 */
-    inline RE::ExtraDataList* DeepCopyExtraDataList(const RE::ExtraDataList* a_xListToCopy)
+    [[nodiscard]] inline RE::ExtraDataList* DeepCopyExtraDataList(const RE::ExtraDataList* a_xListToCopy)
     {
         if (!a_xListToCopy || a_xListToCopy->GetCount() < 1) {
             return nullptr;
@@ -522,7 +530,10 @@ namespace ExtraDataUtil //  huge thanks to D7ry
 
         return newList;
     }
-
+    [[nodiscard]] inline static RE::ExtraDataList* GetReferenceExtraList(RE::TESObjectREFR* a_refr)
+    {
+        return a_refr ? &a_refr->extraList : nullptr;
+    }
     [[nodiscard]] inline static RE::ExtraDataList* FindBaseExtraList(RE::Actor* a_actor, RE::TESBoundObject* a_object, bool a_initiateIfNotExists = false)
     {
         auto entry = GetInventoryEntry(a_actor, a_object);
@@ -539,13 +550,21 @@ namespace ExtraDataUtil //  huge thanks to D7ry
         entry->AddExtraList(fresh);
         return fresh;
     }
-    inline void FreeExtraDataList(RE::ExtraDataList* a_list)
-    {
-        if (!a_list) return;
 
-        a_list->~ExtraDataList(); 
-        RE::MemoryManager::GetSingleton()->Deallocate(a_list, false);
+    inline void TransferExtraDataList(RE::ExtraDataList* a_source, RE::ExtraDataList* a_destination)
+    {
+        if (!a_source || !a_destination || a_source == a_destination) return;
+
+        for (auto it = a_source->begin(); it != a_source->end();) {
+            auto* xData = std::addressof(*it);
+            const auto type = xData->GetType();
+            ++it;
+            if (!a_source->Remove(type, xData)) continue;
+            xData->next = nullptr;
+            a_destination->Add(xData);
+        }
     }
+
 }
 namespace SystemUtil
 {

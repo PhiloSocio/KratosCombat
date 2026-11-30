@@ -167,6 +167,8 @@ bool ThrownSmartWeapon::Call(Caller* a_caller, const bool a_justDestroy, std::op
 
     bool isProjectileDestroyed = false, isParentsMatching = false, isProjectileActive = false, isProjectileMoving = false;
     projectile = projectileHandle.get().get();
+    RE::ExtraDataList* prevProjXList = nullptr;//ExtraDataUtil::GetReferenceExtraList(projectile);
+    RE::ExtraDataList* carriedXList = nullptr;
     if (projectile) {
         isParentsMatching     = projectile->GetParentCell() == callerActor->GetParentCell();
         isProjectileDestroyed = projectile->GetProjectileRuntimeData().flags.all(RE::Projectile::Flags::kDestroyed);
@@ -189,6 +191,8 @@ bool ThrownSmartWeapon::Call(Caller* a_caller, const bool a_justDestroy, std::op
                 spdlog::debug("{} is woobling to leave where it is stucked", weap->GetFullName());
                 return false;
             } else {
+                if (prevProjXList)
+                    carriedXList = ExtraDataUtil::DeepCopyExtraDataList(prevProjXList);
                 ResetProjectile();
             }
         }
@@ -199,14 +203,16 @@ bool ThrownSmartWeapon::Call(Caller* a_caller, const bool a_justDestroy, std::op
         projectileRotation = MathUtil::Algebra::VectorToPitchYaw(direction);
         SetThrowState(ThrowState::kNone);
 
-        RE::Projectile::LaunchData lData(callerActor, startPoint, projectileRotation, ArrivingWeaponDummyAmmo, weap);
+        RE::Projectile::LaunchData lData(ArrivingWeaponDummyProjectile, callerActor, startPoint, projectileRotation);
+    //    RE::Projectile::LaunchData lData(callerActor, startPoint, projectileRotation, ArrivingWeaponDummyAmmo, weap);
 
         lData.noDamageOutsideCombat = true; //  can be an option
         lData.weaponSource = weap;
-        if (extraDataList) {
-            const auto extraEnchCharge = extraDataList->GetByType<RE::ExtraCharge>();
-            const auto extraEnch = (extraEnchCharge && extraEnchCharge->charge > 0.f) ? extraDataList->GetByType<RE::ExtraEnchantment>() : nullptr;
-            const auto extraPoison = extraDataList->GetByType<RE::ExtraPoison>();
+
+        if (carriedXList) {
+            const auto extraEnchCharge = carriedXList->GetByType<RE::ExtraCharge>();
+            const auto extraEnch = (extraEnchCharge && extraEnchCharge->charge > 0.f) ? carriedXList->GetByType<RE::ExtraEnchantment>() : nullptr;
+            const auto extraPoison = carriedXList->GetByType<RE::ExtraPoison>();
             if (extraPoison)
                 lData.poison = extraPoison->poison;
             if (extraEnch)
@@ -221,6 +227,13 @@ bool ThrownSmartWeapon::Call(Caller* a_caller, const bool a_justDestroy, std::op
             launchTime = AsyncUtil::GameTime::GetEngineTime();
             auto arrivingProjectile = pHandlePtr->get().get();
             arrivingProjectile->inGameFormFlags.set(RE::TESForm::InGameFormFlag::kForcedPersistent);
+
+            if (carriedXList) {
+                if (auto arrivingXList = ExtraDataUtil::GetReferenceExtraList(arrivingProjectile))
+                    ExtraDataUtil::TransferExtraDataList(carriedXList, arrivingXList);
+                ExtraDataUtil::FreeExtraDataList(carriedXList);
+                carriedXList = nullptr;
+            }
             if (!smartWeapon.RebindProjectile(*this, arrivingProjectile, *pHandlePtr))
                 return false;
         //    currentReference->Disable();
@@ -244,6 +257,8 @@ bool ThrownSmartWeapon::Call(Caller* a_caller, const bool a_justDestroy, std::op
             }
         } else {
             spdlog::warn("{} can't arrive to {}", weap->GetFullName(), callerActor->GetDisplayFullName());
+            ExtraDataUtil::FreeExtraDataList(carriedXList);
+            carriedXList = nullptr;
         }
     } else if (projectile) {
         spdlog::debug("the projectile is already active, changing its state to arriving state...");

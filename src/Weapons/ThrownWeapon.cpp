@@ -11,8 +11,7 @@ using namespace GameSettingUtil;
 ThrownWeapon::ThrownWeapon(ThrowableRelicWeapon& a_weapon)
     : weapon(a_weapon),
       weap(a_weapon.weap),
-      currentReference(a_weapon.currentReference),
-      extraDataList(a_weapon.extraDataListCopy)
+      currentReference(a_weapon.currentReference)
 {
     ThrowableWeaponDummyProjectile = weapon.ThrowableWeaponDummyProjectile;
     ThrowableWeaponDummyAmmo = weapon.ThrowableWeaponDummyAmmo;
@@ -371,8 +370,8 @@ bool ThrownWeapon::Throw(Thrower* a_thrower, const RotationType a_rotationType, 
 
     if (a_origin.has_value()) origin = a_origin.value();
 
-//    RE::Projectile::LaunchData lData(ThrowableWeaponDummyProjectile, throwerActor, origin, projectileRotation);
-    RE::Projectile::LaunchData lData(throwerActor, origin, projectileRotation, ThrowableWeaponDummyAmmo, weap);
+    RE::Projectile::LaunchData lData(ThrowableWeaponDummyProjectile, throwerActor, origin, projectileRotation);
+//    RE::Projectile::LaunchData lData(throwerActor, origin, projectileRotation, ThrowableWeaponDummyAmmo, weap);
     lData.poison = ObjectUtil::Poison::GetEquippedObjPoison(throwerActor, false);
 
     ench = nullptr;
@@ -488,6 +487,13 @@ bool ThrownWeapon::Throw(Thrower* a_thrower, const RotationType a_rotationType, 
             RE::ExtraDataList* xDataList = ExtraDataUtil::FindExtraListWithUniqueID(throwerActor, weap);
             if (!xDataList)
                 spdlog::warn("Throw: {} has no unique ID list, its identity may change after pickup!", weap->GetFullName());
+
+        //    if (auto projXList = ExtraDataUtil::GetReferenceExtraList(projectile); projXList && xDataList) {
+        //        if (auto xListCopy = ExtraDataUtil::DeepCopyExtraDataList(xDataList); xListCopy) {
+        //            ExtraDataUtil::TransferExtraDataList(xListCopy, projXList);
+        //            ExtraDataUtil::FreeExtraDataList(xListCopy);
+        //        }
+        //    }
 
             currentReference = weapon.droppedWeaponKeep.get().get();
             throwerActor->RemoveItem(weap, 1, RE::ITEM_REMOVE_REASON::kStoreInContainer, nullptr, weapon.droppedWeaponKeep.get().get());

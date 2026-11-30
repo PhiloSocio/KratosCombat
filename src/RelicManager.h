@@ -112,7 +112,7 @@ public:
         if (!ieData || !ieData->object) return std::nullopt;
 
         auto obj    = ieData->object;
-        auto  formID = obj->formID;
+        auto formID = obj->formID;
         if (formID == 0) return std::nullopt;
 
         if (auto existing = GetRelicIdentity(a_actor, obj)) {

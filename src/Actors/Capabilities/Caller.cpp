@@ -57,7 +57,9 @@ RelicWeapon* Caller::FindCallableRelic() const noexcept
                         continue;   //  break;
                     }
                 } else {
-                    spdlog::error("WEIRD! {} is owned by {} and it's equipped. This should never happen.", relic->weap->GetFullName(), parent->GetActor()->GetName());
+                    spdlog::debug("3.5");
+                    options.emplace_back(relic, CallableOption::State::kIdle);
+                    continue;
                 }
             } else if (auto wielder = relic->GetWielder()) {
                 if (wielder == parent) {
