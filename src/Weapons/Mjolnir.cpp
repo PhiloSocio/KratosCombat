@@ -240,17 +240,18 @@ bool Mjolnir::Charge(const uint8_t a_chargeHitCount, const float a_magnitude, co
 }
 bool Mjolnir::ResetCharge(float* a_magnitude, const float a_defMagnitude, const bool a_justCheck, const bool a_justReset)
 {
+    if (!GetWielder()) return false;
     if (a_justReset) {
-        if (ObjectUtil::Enchantment::GetInventoryItemEnchantment(RE::PlayerCharacter::GetSingleton(), weap) == defaultEnch) {
-            ObjectUtil::Enchantment::DisEnchantInventoryWeapon(RE::PlayerCharacter::GetSingleton(), weap);
+        if (ObjectUtil::Enchantment::GetInventoryItemEnchantment(GetWielder()->GetActor(), weap) == defaultEnch) {
+            ObjectUtil::Enchantment::DisEnchantInventoryWeapon(GetWielder()->GetActor(), weap);
             _isCharged = false;
         }
     } else {
         if (chargeHitCount <= 0) {
             if (a_magnitude) *a_magnitude = a_defMagnitude;
             else {
-                if (ObjectUtil::Enchantment::GetInventoryItemEnchantment(RE::PlayerCharacter::GetSingleton(), weap) == defaultEnch)
-                    ObjectUtil::Enchantment::DisEnchantInventoryWeapon(RE::PlayerCharacter::GetSingleton(), weap);
+                if (ObjectUtil::Enchantment::GetInventoryItemEnchantment(GetWielder()->GetActor(), weap) == defaultEnch)
+                    ObjectUtil::Enchantment::DisEnchantInventoryWeapon(GetWielder()->GetActor(), weap);
             }
             _isCharged = false;
         } else if (!a_justCheck) {chargeHitCount -= 1;}

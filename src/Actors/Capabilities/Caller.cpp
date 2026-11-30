@@ -86,12 +86,14 @@ RelicWeapon* Caller::FindCallableRelic() const noexcept
             }
         }
 
-        std::sort(options.begin(), options.end(), 
-            [&](const auto& a, const auto& b) {
-                return a.state > b.state;
-            }
-        );
-        bestOption = options.front().weapon;
+        if (!options.empty()) {
+            std::sort(options.begin(), options.end(), 
+                [&](const auto& a, const auto& b) {
+                    return a.state > b.state;
+                }
+            );
+            bestOption = options.front().weapon;
+        }
     } return bestOption;
 }
 RelicWeapon* Caller::GetCallableRelic() noexcept

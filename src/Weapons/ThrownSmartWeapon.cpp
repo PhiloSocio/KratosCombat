@@ -203,11 +203,14 @@ bool ThrownSmartWeapon::Call(Caller* a_caller, const bool a_justDestroy, std::op
 
         lData.noDamageOutsideCombat = true; //  can be an option
         lData.weaponSource = weap;
-        if (weapIED) {
-            if (weapIED->IsPoisoned())
-                weapIED->PoisonObject(lData.poison, 1u);
-            if (weapIED->IsEnchanted() && weapIED->GetEnchantmentCharge() > 0.f)
-                lData.enchantItem = weapIED->GetEnchantment();
+        if (extraDataList) {
+            const auto extraEnchCharge = extraDataList->GetByType<RE::ExtraCharge>();
+            const auto extraEnch = (extraEnchCharge && extraEnchCharge->charge > 0.f) ? extraDataList->GetByType<RE::ExtraEnchantment>() : nullptr;
+            const auto extraPoison = extraDataList->GetByType<RE::ExtraPoison>();
+            if (extraPoison)
+                lData.poison = extraPoison->poison;
+            if (extraEnch)
+                lData.enchantItem = extraEnch->enchantment;
         }
 
         currentGravity.store(ArrivingWeaponDummyProjectile->data.gravity);

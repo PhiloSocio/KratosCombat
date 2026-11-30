@@ -120,7 +120,7 @@ public:
     RE::TESObjectWEAP* weap = nullptr;
     RE::EnchantmentItem* ench = nullptr;
     RE::TESObjectREFR*& currentReference;
-    std::unique_ptr<InventoryEntryData>& weapIED;
+    RE::ExtraDataList*& extraDataList;
     RE::BGSProjectile* ThrowableWeaponDummyProjectile = nullptr;
     RE::TESAmmo* ThrowableWeaponDummyAmmo = nullptr;
     float length = 0.f;

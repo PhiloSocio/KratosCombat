@@ -12,7 +12,7 @@ ThrownWeapon::ThrownWeapon(ThrowableRelicWeapon& a_weapon)
     : weapon(a_weapon),
       weap(a_weapon.weap),
       currentReference(a_weapon.currentReference),
-      weapIED(a_weapon.weapIED)
+      extraDataList(a_weapon.extraDataListCopy)
 {
     ThrowableWeaponDummyProjectile = weapon.ThrowableWeaponDummyProjectile;
     ThrowableWeaponDummyAmmo = weapon.ThrowableWeaponDummyAmmo;

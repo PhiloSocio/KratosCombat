@@ -268,12 +268,7 @@ namespace ExtraDataUtil //  huge thanks to D7ry
     {
         if (!a_actor || !a_object) return std::nullopt;
 
-        const auto& inventory = a_actor->GetInventory();
-
-        auto it = inventory.find(a_object);
-        if (it == inventory.end()) return std::nullopt;
-
-        auto eData = it->second.second.get();
+        auto eData = GetInventoryEntry(a_actor, a_object);
         if (!eData || !eData->extraLists || eData->extraLists->empty()) return std::nullopt;
 
         for (auto xList : *eData->extraLists) {
@@ -1799,10 +1794,9 @@ namespace ObjectUtil
             if (a_actor) {
                 SkipEquipAnimation(a_actor, a_skipAnim, 0, a_skip3D);
                 auto eData = a_actor->GetEquippedEntryData(a_isLeft);
-                auto xLists = eData ? eData->extraLists : nullptr;
-                auto xList = xLists ? xLists->front() : nullptr;
                 auto obj = eData ? eData->object : nullptr;
                 auto boundObj = obj ? obj->As<RE::TESBoundObject>() : nullptr;
+                auto xList = ExtraDataUtil::FindBaseExtraList(a_actor, boundObj);
                 auto eqManager = RE::ActorEquipManager::GetSingleton();
                 if (boundObj && eqManager)
                     eqManager->UnequipObject(a_actor, boundObj, xList, 1u, nullptr, !a_immediately, a_forced, a_soundPlay, a_immediately, nullptr);
@@ -2108,20 +2102,27 @@ namespace ObjectUtil
             }
         }
         //  getters
-        static RE::EnchantmentItem* GetEquippedWeaponEnchantment(RE::Actor* a_actor, const bool a_isLeft = false, const bool a_baseEnchPrior = false)
+        static RE::ExtraCharge* GetExtraCharge(RE::ExtraDataList* a_xList)
         {
-            RE::EnchantmentItem* ench = nullptr;
-            if (a_actor)
-                if (auto obj = a_actor->GetEquippedObject(a_isLeft); obj && obj->As<RE::TESBoundObject>()) ench = GetInventoryItemEnchantment(a_actor, obj->As<RE::TESBoundObject>(), a_baseEnchPrior);
-            return ench;
+            return a_xList ? a_xList->GetByType<RE::ExtraCharge>() : nullptr;
         }
-        static float GetEquippedWeaponCharge(RE::Actor* a_actor, const bool a_isLeft = false)
+        static RE::ExtraEnchantment* GetExtraEnchantment(RE::ExtraDataList* a_xList)
         {
-            float charge = 0.f;
-            if (a_actor && a_actor->AsActorValueOwner()) {
-                const auto av = a_isLeft ? RE::ActorValue::kLeftItemCharge : RE::ActorValue::kRightItemCharge;
-                charge = a_actor->AsActorValueOwner()->GetActorValue(av);
-            } return charge;
+            return a_xList ? a_xList->GetByType<RE::ExtraEnchantment>() : nullptr;
+        }
+        static RE::EnchantmentItem* GetEnchantment(RE::ExtraDataList* a_xList)
+        {
+            auto xEnch = GetExtraEnchantment(a_xList);
+            return xEnch ? xEnch->enchantment : nullptr;
+        }
+        static float GetEnchantmentCharge(RE::ExtraDataList* a_xList)
+        {
+            auto xEnch = GetExtraCharge(a_xList);
+            return xEnch ? xEnch->charge : 0.f;
+        }
+        static EnchantmentItem* GetRefItemEnchantment(RE::TESObjectREFR* a_refr)
+        {
+            return GetEnchantment(a_refr ? &a_refr->extraList : nullptr);
         }
         static RE::EnchantmentItem* GetInventoryItemEnchantment(RE::Actor* a_actor, RE::TESBoundObject* a_boundObj, const bool a_baseEnchPrior = false)
         {
@@ -2133,22 +2134,44 @@ namespace ObjectUtil
                 for (auto entry : *entries) {
                     if (entry && entry->object && entry->object->IsWeapon() && entry->object == a_boundObj) {
                         if (auto eForm = entry->object->As<RE::TESEnchantableForm>(); eForm) formEnch = eForm->formEnchanting;
-                        if (auto xList = entry->extraLists; xList && !xList->empty()) ench = GetExtraEnchantment(xList);
+                        if (auto xList = ExtraDataUtil::FindBaseExtraList(a_actor, entry->object)) ench = GetEnchantment(xList);
                     }
                 }
             }
             if (a_baseEnchPrior) return formEnch ? formEnch : ench;
             else return ench ? ench : formEnch;
         }
-        static RE::EnchantmentItem* GetExtraEnchantment(RE::BSSimpleList<RE::ExtraDataList *>* a_xList)
+        static RE::EnchantmentItem* GetEquippedWeaponEnchantment(RE::Actor* a_actor, const bool a_isLeft = false, const bool a_baseEnchPrior = false)
         {
-            if (a_xList && !a_xList->empty()) {
-                for (auto xData : *a_xList) {
-                    if (xData)
-                        if (auto xEnch = xData->GetByType<RE::ExtraEnchantment>(); xEnch)
-                            return xEnch->enchantment;
+            auto obj = a_actor ? a_actor->GetEquippedObject(a_isLeft) : nullptr;
+            auto boundObj = obj ? obj->As<RE::TESBoundObject>() : nullptr;
+            return GetInventoryItemEnchantment(a_actor, boundObj, a_baseEnchPrior);
+        }
+        static float GetRefItemCharge(RE::TESObjectREFR* a_refr)
+        {
+            return GetEnchantmentCharge(a_refr ? &a_refr->extraList : nullptr);
+        }
+        static float GetInventoryItemCharge(RE::Actor* a_actor, RE::TESBoundObject* a_boundObj)
+        {
+            float charge = 0.f;
+            if (a_actor) {
+                auto invChanges = a_actor->GetInventoryChanges();
+                auto entries = invChanges->entryList;
+                for (auto entry : *entries) {
+                    if (entry && entry->object && entry->object == a_boundObj) {
+                        if (auto xList = ExtraDataUtil::FindBaseExtraList(a_actor, entry->object)) charge = GetEnchantmentCharge(xList);
+                    }
                 }
-            } return nullptr;
+            }
+            return charge;
+        }
+        static float GetEquippedWeaponCharge(RE::Actor* a_actor, const bool a_isLeft = false)
+        {
+            float charge = 0.f;
+            if (a_actor && a_actor->AsActorValueOwner()) {
+                const auto av = a_isLeft ? RE::ActorValue::kLeftItemCharge : RE::ActorValue::kRightItemCharge;
+                charge = a_actor->AsActorValueOwner()->GetActorValue(av);
+            } return charge;
         }
     };
 

@@ -320,16 +320,12 @@ public:
 
             RelicWeapon* rightRelic = nullptr;
             if (rWeapon) {
-                const auto identity = GetOrCreateEquippedRelicIdentity(player).value_or(0x0);
-                if (identity == 0x0) {
-                    spdlog::warn("could not obtain relic identity for {}", rWeapon->GetFullName());
-                    return;
-                }
-
-                if (mcmSelectedRelic == RelicType::kNone)
-                    unregisterRelic(identity);
-                else
+                if (mcmSelectedRelic == RelicType::kNone) {
+                    if (auto identity = GetRelicIdentity(player, rWeapon))
+                        unregisterRelic(*identity);
+                } else {
                     rightRelic = registerRelic(rWeapon, false, mcmSelectedRelic);
+                }
             }
 
             RelicWeapon* leftRelic = playerActor->GetLeftHandRelic();

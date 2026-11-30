@@ -119,7 +119,6 @@ void ArrivingState::UpdateRotation()
         targetLocalRotation = callerWeaponBone->world.rotate;
 
     const float angleZ = livingTime * rotationSpeed;
-    NormalAbsoluteAngle(angleZ);
 
     float tZrot = tReal;
     if (tReal < 0.33333f) {

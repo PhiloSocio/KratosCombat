@@ -460,11 +460,13 @@ void ThrowableRelicWeapon::OnEquip(BaseActor* a_actor)
             runtime->projState = ProjectileState::kNone;
         }
 
-        auto weapIEDnew = ObjectUtil::Actor::GetInventoryEntryDataForBoundObject(wielder->GetActor(), weap);
-        if (weapIEDnew && weapIEDnew->object) {
-            weapIED = std::make_unique<RE::InventoryEntryData>(*weapIEDnew);
-            weapIED->DeepCopy(*weapIEDnew);
-        }
+    //    if (extraDataListCopy)
+    //        ExtraDataUtil::FreeExtraDataList(extraDataListCopy);
+    //    extraDataListCopy = nullptr;
+//        auto xList = ExtraDataUtil::FindBaseExtraList(a_actor->GetActor(), weap);
+//        if (xList && !extraDataListCopy) {
+//            extraDataListCopy = ExtraDataUtil::DeepCopyExtraDataList(xList);
+//        }
     } else {
         for (auto& [projectile, runtime] : thrownWeapons)
             if (runtime && runtime->GetThrowState() == ThrowState::kThrowable)

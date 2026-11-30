@@ -69,7 +69,7 @@ protected:
     bool RebindProjectile(ThrownWeapon& a_weapon, RE::Projectile* a_projectile, const RE::ProjectileHandle& a_handle);
 
     RE::ObjectRefHandle droppedWeaponKeep;
-    std::unique_ptr<InventoryEntryData> weapIED;
+    RE::ExtraDataList* extraDataListCopy = nullptr;;
 
     SoundManager soundData{
         SoundDefinition{

@@ -151,6 +151,8 @@ SKSE_PLUGIN_LOAD(const SKSE::LoadInterface *skse)
         return false;
     }
 
+    Config::RegisterMenu();
+
 #ifdef KRATOS_COMBAT_3
     auto* serialization = SKSE::GetSerializationInterface();
     serialization->SetUniqueID(kSerializationUniqueID);

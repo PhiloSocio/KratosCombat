@@ -72,7 +72,6 @@ public:
     //Limit values
     static inline float MaxArrivalSpeed             = 6900.f;       //  cm/s
     static inline float MinArrivalSpeed             = 1669.f;       //  cm/s
-
     static inline float MaxAxeStuckAngle            = 350.f;        //  cm/s
     static inline float MinAxeStuckAngle            = 80.f;         //  cm/s
     static inline float HitRotationZ                = 0.69f;        //  rad     0.39 - 0.78
@@ -159,18 +158,25 @@ public:
 
     static inline bool  DebugModeOpen       = true;
 
+    static void RegisterMenu();
+    static void SaveConfig();
     static void CheckConfig(const bool a_writeChanges = false);
     static bool CheckForms();
 private:
-    static void ReadConfig(std::filesystem::path a_path, const bool a_writeChanges = false);
+    static std::filesystem::path GetConfigPath();
+    static std::filesystem::path GetLegacyDefaultConfigPath();
+    static std::filesystem::path GetLegacyUserConfigPath();
+    static void ReadConfig(std::filesystem::path a_path);
     static void ReadStringSetting(CSimpleIniA& a_ini, const char* a_sectionName, const char* a_settingName, std::string& a_setting);
     static void ReadFloatSetting(CSimpleIniA& a_ini, const char* a_sectionName, const char* a_settingName, float& a_setting);
     static void ReadIntSetting(CSimpleIniA& a_ini, const char* a_sectionName, const char* a_settingName, uint32_t& a_setting);
     static void ReadBoolSetting(CSimpleIniA& a_ini, const char* a_sectionName, const char* a_settingName, bool& a_setting);
-    static void WriteStringSetting(CSimpleIniA& a_ini, const char* a_sectionName, const char* a_settingName, std::string a_setting);
-    static void WriteIntSetting(CSimpleIniA& a_ini, const char* a_sectionName, const char* a_settingName, uint32_t a_setting, const bool a_isHex = false);
+    static void WriteStringSetting(CSimpleIniA& a_ini, const char* a_sectionName, const char* a_settingName, const std::string& a_setting);
+    static void WriteFloatSetting(CSimpleIniA& a_ini, const char* a_sectionName, const char* a_settingName, const float a_setting);
+    static void WriteIntSetting(CSimpleIniA& a_ini, const char* a_sectionName, const char* a_settingName, const uint32_t a_setting, const bool a_isHex = false);
+    static void WriteBoolSetting(CSimpleIniA& a_ini, const char* a_sectionName, const char* a_settingName, const bool a_setting);
 };
-/**/
+
 class APIs
 {
 public:
