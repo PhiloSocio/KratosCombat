@@ -897,9 +897,14 @@ bool PlayerHook::SkipAnim(RE::PlayerCharacter* a_this, bool a_playAnim)
 void NPCHook::AddObjectToContainer(RE::Actor* a_this, RE::TESBoundObject* a_object, RE::ExtraDataList* a_extraList, std::int32_t a_count, RE::TESObjectREFR* a_fromRefr)
 {
     spdlog::warn("{} {} picked up by {}", a_object->GetName(), a_object->formID, a_this->GetName());
+#ifdef KRATOS_COMBAT_3
+    std::optional<RelicManager::RelicIdentity> pickedIdentity = std::nullopt;
+    if (a_extraList && a_object && a_object->IsWeapon())
+        pickedIdentity = RelicManager::GetSingleton()->GetRelicIdentity(a_this, a_object, a_extraList);
+#endif
     _AddObjectToContainer(a_this, a_object, a_extraList, a_count, a_fromRefr);
 #ifdef KRATOS_COMBAT_3
-    RelicManager::GetSingleton()->OnPickUp(a_this, a_object, a_count, a_fromRefr, a_extraList);
+    RelicManager::GetSingleton()->OnPickUp(a_this, a_object, a_count, a_fromRefr, pickedIdentity);
 #endif
 }
 

@@ -534,21 +534,38 @@ namespace ExtraDataUtil //  huge thanks to D7ry
     {
         return a_refr ? &a_refr->extraList : nullptr;
     }
-    [[nodiscard]] inline static RE::ExtraDataList* FindBaseExtraList(RE::Actor* a_actor, RE::TESBoundObject* a_object, bool a_initiateIfNotExists = false)
+    [[nodiscard]] inline static RE::ExtraDataList* FindBaseExtraList(RE::Actor* a_actor, RE::TESBoundObject* a_object)
     {
         auto entry = GetInventoryEntry(a_actor, a_object);
-        if (!entry) return nullptr;
-        if (entry->extraLists) {
-            for (auto* xList : *entry->extraLists) {
-                if (xList && !IsWornList(xList)) {
-                    return xList;
-                }
+        if (!entry || !entry->extraLists) return nullptr;
+        for (auto* xList : *entry->extraLists) {
+            if (xList && !IsWornList(xList)) {
+                return xList;
             }
         }
-        if (!a_initiateIfNotExists) return nullptr;
-        auto fresh = CreateExtraDataList();
-        entry->AddExtraList(fresh);
-        return fresh;
+        return nullptr;
+    }
+    [[nodiscard]] inline static RE::ExtraDataList* FindWornExtraList(RE::Actor* a_actor, RE::TESBoundObject* a_object, const bool a_isLeft)
+    {
+        auto entry = GetInventoryEntry(a_actor, a_object);
+        if (!entry || !entry->extraLists) return nullptr;
+        for (auto* xList : *entry->extraLists) {
+            if (xList && (a_isLeft ? xList->HasType<RE::ExtraWornLeft>() : xList->HasType<RE::ExtraWorn>())) {
+                return xList;
+            }
+        }
+        return nullptr;
+    }
+    [[nodiscard]] inline static RE::ExtraDataList* FindIdentityExtraList(RE::Actor* a_actor, RE::TESBoundObject* a_object, const bool a_isLeft)
+    {
+        if (auto xList = FindWornExtraList(a_actor, a_object, a_isLeft))
+            return xList;
+        auto entry = GetInventoryEntry(a_actor, a_object);
+        if (!entry || !entry->extraLists) return nullptr;
+        for (auto* xList : *entry->extraLists) {
+            if (xList) return xList;
+        }
+        return nullptr;
     }
 
     inline void TransferExtraDataList(RE::ExtraDataList* a_source, RE::ExtraDataList* a_destination)
@@ -1815,7 +1832,7 @@ namespace ObjectUtil
                 auto eData = a_actor->GetEquippedEntryData(a_isLeft);
                 auto obj = eData ? eData->object : nullptr;
                 auto boundObj = obj ? obj->As<RE::TESBoundObject>() : nullptr;
-                auto xList = ExtraDataUtil::FindBaseExtraList(a_actor, boundObj);
+                auto xList = ExtraDataUtil::FindWornExtraList(a_actor, boundObj, a_isLeft);
                 auto eqManager = RE::ActorEquipManager::GetSingleton();
                 if (boundObj && eqManager)
                     eqManager->UnequipObject(a_actor, boundObj, xList, 1u, nullptr, !a_immediately, a_forced, a_soundPlay, a_immediately, nullptr);
@@ -2104,18 +2121,10 @@ namespace ObjectUtil
             if (a_xList) {
                 for (auto xData : *a_xList) {
                     if (xData) {
-                        if (auto xEnch = xData->GetByType<RE::ExtraEnchantment>(); xEnch) {
-                            xEnch->enchantment = nullptr;
-                            xEnch->charge = 0;
-                            xData->Remove(xEnch);
-                            xEnch->~ExtraEnchantment();
-                            xEnch = nullptr;
-                        } if (auto xCharge = xData->GetByType<RE::ExtraCharge>(); xCharge) {
-                            xCharge->charge = 0.f;
-                            xData->Remove(xCharge);
-                            xCharge->~ExtraCharge();
-                            xCharge = nullptr;
-                        }
+                        if (xData->HasType<RE::ExtraEnchantment>())
+                            xData->RemoveByType(RE::ExtraDataType::kEnchantment);
+                        if (xData->HasType<RE::ExtraCharge>())
+                            xData->RemoveByType(RE::ExtraDataType::kCharge);
                     }
                 }
             }

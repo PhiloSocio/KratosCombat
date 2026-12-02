@@ -496,7 +496,7 @@ bool ThrownWeapon::Throw(Thrower* a_thrower, const RotationType a_rotationType, 
         //    }
 
             currentReference = weapon.droppedWeaponKeep.get().get();
-            throwerActor->RemoveItem(weap, 1, RE::ITEM_REMOVE_REASON::kStoreInContainer, nullptr, weapon.droppedWeaponKeep.get().get());
+            throwerActor->RemoveItem(weap, 1, RE::ITEM_REMOVE_REASON::kStoreInContainer, xDataList, weapon.droppedWeaponKeep.get().get());
         //    currentReference = throwerActor->DropObject(weap, xDataList, 1, nullptr, nullptr).get().get();
         //    currentReference->Disable();
 

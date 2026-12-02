@@ -43,22 +43,42 @@ RelicWeapon* Caller::FindCallableRelic() const noexcept
             spdlog::debug("1");
             auto owner = relic->GetOwner();
             if (owner && owner == parent) {
-                if (const auto thrownRelic = relic->As<ThrowableRelicWeapon>(); thrownRelic && !relic->GetCarrier() && thrownRelic->HasActiveThrownWeapon()) {
-                    spdlog::debug("2");
-                    options.emplace_back(relic, CallableOption::State::kIdle);
-                    continue;   //  break;
-                } else if (auto wielder = relic->GetWielder()) {
+                if (auto wielder = relic->GetWielder()) {
                     if (wielder == parent) {
                         spdlog::error("WEIRD! Caller {} already equipping {}. This should never happen.", parent->GetActor()->GetName(), relic->weap->GetFullName());
                         continue;
                     } else if (alterationLevel > wielder->meleeSkill * 2.f) {
-                        spdlog::debug("3");
+                        spdlog::debug("2");
                         options.emplace_back(relic, CallableOption::State::kStolen);
                         continue;   //  break;
                     }
+                } else if (const auto thrownRelic = relic->As<ThrowableRelicWeapon>()) {
+                    auto carrier = relic->GetCarrier();
+                    if (thrownRelic->HasActiveThrownWeapon()) {
+                        if (carrier && carrier != parent) {
+                            spdlog::debug("3a");
+                            options.emplace_back(relic, CallableOption::State::kStolen);
+                        } else {
+                            spdlog::debug("3b");
+                            options.emplace_back(relic, CallableOption::State::kIdle);
+                        }
+                        continue;
+                    }
+
+                    if (carrier && carrier != parent) {
+                        spdlog::debug("3c");
+                        options.emplace_back(relic, CallableOption::State::kStolen);
+                        continue;
+                    } else if (carrier == parent) {
+                        spdlog::debug("3d");
+                        options.emplace_back(relic, CallableOption::State::kSheathed);
+                        continue;
+                    } else {
+                        spdlog::debug("3e");
+                        options.emplace_back(relic, CallableOption::State::kIdle);
+                        continue;
+                    }
                 } else {
-                    spdlog::debug("3.5");
-                    options.emplace_back(relic, CallableOption::State::kIdle);
                     continue;
                 }
             } else if (auto wielder = relic->GetWielder()) {

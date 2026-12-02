@@ -126,9 +126,11 @@ public:
         uint16_t nextUID = changes->GetNextUniqueID();
         if (nextUID == 0x0) return std::nullopt;
 
-        auto xList = ExtraDataUtil::FindBaseExtraList(a_actor, obj, true);
-        if (!xList) return std::nullopt;
-        spdlog::debug("xList count: {}", ieData->extraLists->size());
+        auto xList = ExtraDataUtil::FindIdentityExtraList(a_actor, obj, a_isLeft);
+        if (!xList) {
+            spdlog::warn("{} has no extra list to carry the relic identity of {}", a_actor->GetName(), obj->GetName());
+            return std::nullopt;
+        }
 
         auto xUID = RE::BSExtraData::Create<RE::ExtraUniqueID>();
         if (!xUID) return std::nullopt;
@@ -348,12 +350,12 @@ public:
             }
         }
     }
-    void OnPickUp(RE::Actor* a_actor, RE::TESBoundObject* a_object, std::int32_t a_count, RE::TESObjectREFR* a_fromRefr, RE::ExtraDataList* a_extraList)
+    void OnPickUp(RE::Actor* a_actor, RE::TESBoundObject* a_object, std::int32_t a_count, RE::TESObjectREFR* a_fromRefr, std::optional<RelicIdentity> a_identity = std::nullopt)
     {
         if (!a_actor || !Config::SpecialWeapon) return;
         if (!a_object || !a_object->IsWeapon()) return;
 
-        auto relicID = GetRelicIdentity(a_actor, a_object->As<RE::TESObjectWEAP>(), a_extraList).value_or(0x0);
+        auto relicID = (a_identity ? a_identity : GetRelicIdentity(a_actor, a_object->As<RE::TESObjectWEAP>())).value_or(0x0);
         if (relicID == 0x0) {
             spdlog::warn("OnPickUp: {} relic ID is not valid", a_object->GetName());
             return;
