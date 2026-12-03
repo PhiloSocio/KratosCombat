@@ -247,9 +247,9 @@ namespace AsyncUtil
 }
 namespace ExtraDataUtil //  huge thanks to D7ry
 {
-    [[nodiscard]] inline static RE::InventoryEntryData* GetInventoryEntry(RE::Actor* a_actor, RE::TESBoundObject* a_object)
+    [[nodiscard]] inline static RE::InventoryEntryData* GetInventoryEntry(RE::TESObjectREFR* a_container, RE::TESBoundObject* a_object)
     {
-        auto changes = (a_actor && a_object) ? a_actor->GetInventoryChanges() : nullptr;
+        auto changes = (a_container && a_object) ? a_container->GetInventoryChanges() : nullptr;
         if (!changes || !changes->entryList) {
             return nullptr;
         }
@@ -264,11 +264,11 @@ namespace ExtraDataUtil //  huge thanks to D7ry
     {
         return a_list && (a_list->HasType<RE::ExtraWorn>() || a_list->HasType<RE::ExtraWornLeft>());
     }
-    [[nodiscard]] inline static std::optional<uint16_t> GetUniqueID(RE::Actor* a_actor, RE::TESBoundObject* a_object, std::optional<uint16_t> a_pad16 = std::nullopt)
+    [[nodiscard]] inline static std::optional<uint16_t> GetUniqueID(RE::TESObjectREFR* a_container, RE::TESBoundObject* a_object, std::optional<uint16_t> a_pad16 = std::nullopt)
     {
-        if (!a_actor || !a_object) return std::nullopt;
+        if (!a_container || !a_object) return std::nullopt;
 
-        auto eData = GetInventoryEntry(a_actor, a_object);
+        auto eData = GetInventoryEntry(a_container, a_object);
         if (!eData || !eData->extraLists || eData->extraLists->empty()) return std::nullopt;
 
         for (auto xList : *eData->extraLists) {
@@ -290,9 +290,9 @@ namespace ExtraDataUtil //  huge thanks to D7ry
     //  Returns the inventory entry's extra list that carries the persistent unique ID.
     //  The identity list is not necessarily the front one (the worn list can come first),
     //  so all lists are searched before falling back to the first non-worn list.
-    [[nodiscard]] inline static RE::ExtraDataList* FindExtraListWithUniqueID(RE::Actor* a_actor, RE::TESBoundObject* a_object)
+    [[nodiscard]] inline static RE::ExtraDataList* FindExtraListWithUniqueID(RE::TESObjectREFR* a_container, RE::TESBoundObject* a_object)
     {
-        auto entry = GetInventoryEntry(a_actor, a_object);
+        auto entry = GetInventoryEntry(a_container, a_object);
         if (!entry || !entry->extraLists) return nullptr;
 
         RE::ExtraDataList* fallback = nullptr;

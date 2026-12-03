@@ -315,7 +315,8 @@ void ThrownSmartWeapon::Catch(const bool a_justDestroy)
         if (weap && smartWeapon.droppedWeaponKeep.get().get()) {
         //    callerParent->DoAction(ActionType::kWeaponCall);
     //        callerActor->PickUpObject(currentReference, 1, false, false);
-            smartWeapon.droppedWeaponKeep.get().get()->RemoveItem(weap, 1, RE::ITEM_REMOVE_REASON::kStoreInContainer, nullptr, callerActor);
+            RE::ExtraDataList* xDataList = ExtraDataUtil::FindExtraListWithUniqueID(smartWeapon.droppedWeaponKeep.get().get(), weap);
+            smartWeapon.droppedWeaponKeep.get().get()->RemoveItem(weap, 1, RE::ITEM_REMOVE_REASON::kStoreInContainer, xDataList, callerActor);
             spdlog::debug("{} catched", weap->GetFullName());
             success = true;
         } else if (weap && callerParent == GetCarrier()) {

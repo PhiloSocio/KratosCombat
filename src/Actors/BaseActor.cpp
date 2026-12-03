@@ -62,11 +62,13 @@ void BaseActor::OnEquip(RelicWeapon* a_relic)
             SetLastRightHandRelic(a_relic);
             SetBarehanded(false);
 
-            auto it = std::find(knownRelics.begin(), knownRelics.end(), a_relic->relicIdentity);
-            if (it == knownRelics.end()) {
+            const auto& end = knownRelics.end();
+            auto it = std::find(knownRelics.begin(), end, a_relic->relicIdentity);
+            if (it == end) {
                 knownRelics.push_back(a_relic->relicIdentity);
             } else {
-                std::rotate(it, std::next(it), knownRelics.end());  //  for weapon calling stuff
+            //    std::rotate(it, std::next(it), end);    //  recent to old
+                std::rotate(it, std::prev(end), end);  //  old to recent
             }
         } else {
             SetBarehanded(true);

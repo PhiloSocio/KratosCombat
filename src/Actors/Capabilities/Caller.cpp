@@ -36,7 +36,7 @@ RelicWeapon* Caller::FindCallableRelic() const noexcept
     RelicWeapon* bestOption = nullptr;
     if (const auto& knownRelics = parent->GetKnownRelics(); !knownRelics.empty()) {
         std::vector<CallableOption> options;
-        for (const auto& relicID : knownRelics) {   //  the list starts from less recent relic to the most recent relic
+        for (const auto& relicID : knownRelics) {
             auto relic = RelicManager::GetSingleton()->GetActiveRelic(relicID);
             spdlog::debug("0");
             if (!relic || !relic->HasAbility(RelicAbility::kCallable)) continue;
@@ -45,6 +45,7 @@ RelicWeapon* Caller::FindCallableRelic() const noexcept
             if (owner && owner == parent) {
                 if (auto wielder = relic->GetWielder()) {
                     if (wielder == parent) {
+                        options.emplace_back(relic, CallableOption::State::kSheathed);
                         spdlog::error("WEIRD! Caller {} already equipping {}. This should never happen.", parent->GetActor()->GetName(), relic->weap->GetFullName());
                         continue;
                     } else if (alterationLevel > wielder->meleeSkill * 2.f) {
@@ -83,6 +84,7 @@ RelicWeapon* Caller::FindCallableRelic() const noexcept
                 }
             } else if (auto wielder = relic->GetWielder()) {
                 if (wielder == parent) {
+                    options.emplace_back(relic, CallableOption::State::kSheathed);
                     spdlog::error("WEIRD! Caller {} already equipping {}. This should never happen.", parent->GetActor()->GetName(), relic->weap->GetFullName());
                     continue;
                 } else if (alterationLevel > wielder->meleeSkill * 3.f) {
