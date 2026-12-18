@@ -534,16 +534,22 @@ namespace ExtraDataUtil //  huge thanks to D7ry
     {
         return a_refr ? &a_refr->extraList : nullptr;
     }
-    [[nodiscard]] inline static RE::ExtraDataList* FindBaseExtraList(RE::Actor* a_actor, RE::TESBoundObject* a_object)
+    [[nodiscard]] inline static RE::ExtraDataList* FindBaseExtraList(RE::Actor* a_actor, RE::TESBoundObject* a_object, const bool a_initiateIfNotExists = false)
     {
         auto entry = GetInventoryEntry(a_actor, a_object);
-        if (!entry || !entry->extraLists) return nullptr;
-        for (auto* xList : *entry->extraLists) {
-            if (xList && !IsWornList(xList)) {
-                return xList;
+        if (!entry) return nullptr;
+        if (entry->extraLists) {
+            for (auto* xList : *entry->extraLists) {
+                if (xList && !IsWornList(xList)) {
+                    return xList;
+                }
             }
         }
-        return nullptr;
+        if (!a_initiateIfNotExists) return nullptr;
+        auto fresh = CreateExtraDataList();
+        if (!fresh) return nullptr;
+        entry->AddExtraList(fresh);
+        return fresh;
     }
     [[nodiscard]] inline static RE::ExtraDataList* FindWornExtraList(RE::Actor* a_actor, RE::TESBoundObject* a_object, const bool a_isLeft)
     {
@@ -556,18 +562,6 @@ namespace ExtraDataUtil //  huge thanks to D7ry
         }
         return nullptr;
     }
-    [[nodiscard]] inline static RE::ExtraDataList* FindIdentityExtraList(RE::Actor* a_actor, RE::TESBoundObject* a_object, const bool a_isLeft)
-    {
-        if (auto xList = FindWornExtraList(a_actor, a_object, a_isLeft))
-            return xList;
-        auto entry = GetInventoryEntry(a_actor, a_object);
-        if (!entry || !entry->extraLists) return nullptr;
-        for (auto* xList : *entry->extraLists) {
-            if (xList) return xList;
-        }
-        return nullptr;
-    }
-
     inline void TransferExtraDataList(RE::ExtraDataList* a_source, RE::ExtraDataList* a_destination)
     {
         if (!a_source || !a_destination || a_source == a_destination) return;

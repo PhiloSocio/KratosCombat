@@ -481,31 +481,37 @@ bool ThrownWeapon::Throw(Thrower* a_thrower, const RotationType a_rotationType, 
             }
         }
         if (weapon.droppedWeaponKeep.get().get()) {
-            ObjectUtil::Actor::UnEquipItem(throwerActor, false, false, false, true, true, true);
-            ObjectUtil::Actor::ResetEquipAnimationAfter(100, throwerActor);
+            const auto actorHandle = throwerActor->GetHandle();
+            const auto containerHandle = weapon.droppedWeaponKeep;
+            const auto weaponForm = weap;
+            if (auto taskInterface = SKSE::GetTaskInterface()) {
+                taskInterface->AddTask([this, actorHandle, containerHandle, throwerParent, weaponForm]() {
+                    auto actor = actorHandle.get().get();
+                    auto container = containerHandle.get().get();
+                    if (!actor || !container || !weaponForm) {
+                        spdlog::error("Throw: failed to resolve actor or container for {}", weaponForm ? weaponForm->GetFullName() : "unknown weapon");
+                        return;
+                    }
 
-            RE::ExtraDataList* xDataList = ExtraDataUtil::FindExtraListWithUniqueID(throwerActor, weap);
-            if (!xDataList)
-                spdlog::warn("Throw: {} has no unique ID list, its identity may change after pickup!", weap->GetFullName());
+                    ObjectUtil::Actor::UnEquipItem(actor, false, false, false, true, true, true);
+                    ObjectUtil::Actor::ResetEquipAnimationAfter(100, actor, false);
 
-        //    if (auto projXList = ExtraDataUtil::GetReferenceExtraList(projectile); projXList && xDataList) {
-        //        if (auto xListCopy = ExtraDataUtil::DeepCopyExtraDataList(xDataList); xListCopy) {
-        //            ExtraDataUtil::TransferExtraDataList(xListCopy, projXList);
-        //            ExtraDataUtil::FreeExtraDataList(xListCopy);
-        //        }
-        //    }
+                    auto xDataList = ExtraDataUtil::FindBaseExtraList(actor, weaponForm, true);
+                    if (!xDataList) {
+                        spdlog::error("Throw: failed to find an identity extra list for {}", weaponForm->GetFullName());
+                        return;
+                    }
 
-            currentReference = weapon.droppedWeaponKeep.get().get();
-            throwerActor->RemoveItem(weap, 1, RE::ITEM_REMOVE_REASON::kStoreInContainer, xDataList, weapon.droppedWeaponKeep.get().get());
-        //    currentReference = throwerActor->DropObject(weap, xDataList, 1, nullptr, nullptr).get().get();
-        //    currentReference->Disable();
-
-        //    currentReference->extraList.RemoveByType(RE::ExtraDataType::kHotkey);
-
-            throwerParent->SetRightHandRelic(nullptr);
-            weapon.isEquipped = false;
-            weapon.SetWielder(nullptr);
-            result = true;
+                    currentReference = container;
+                    actor->RemoveItem(weaponForm, 1, RE::ITEM_REMOVE_REASON::kStoreInContainer, xDataList, container);
+                    throwerParent->SetRightHandRelic(nullptr);
+                    weapon.isEquipped = false;
+                    weapon.SetWielder(nullptr);
+                });
+                result = true;
+            } else {
+                spdlog::error("Throw: SKSE task interface is unavailable");
+            }
         } else {
             spdlog::error("can't found container 0x1D13C from Skyrim.esm to store the weapon!");
         }
