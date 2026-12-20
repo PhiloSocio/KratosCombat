@@ -269,7 +269,6 @@ Status ArrivingState::MainProcess(float a_delta, RE::Actor* a_target, RE::NiPoin
     if (!callerActor) return Status::kCancelled;
 
     model = weapon.projectileModel.get();
-    if (!model) return Status::kCancelled;
 
     callerHandBone = GetCallerHandBone();
     if (!callerHandBone) return Status::kCancelled;
@@ -280,6 +279,11 @@ Status ArrivingState::MainProcess(float a_delta, RE::Actor* a_target, RE::NiPoin
 
     auto proj = weapon.projectile;
     if (!proj) return Status::kCancelled;
+
+    if (!model || !weapon.weaponParentNode || !weapon.replacedProjectileModel) {
+        a_vel = RE::NiPoint3();
+        return Status::kRunning;
+    }
 
     if (weapon.projState == ProjectileState::kTransition) {
         UpdateArrivingDirection();
@@ -301,18 +305,18 @@ Status ArrivingState::MainProcess(float a_delta, RE::Actor* a_target, RE::NiPoin
     isCatchable = (linearDistance <= Config::CatchingTreshold)
                || (linearDistance <= a_delta * a_vel.Length());
 
-    if (weapon.GetThrowState() != ThrowState::kArriving) {
+    if (weapon.GetThrowState() != ThrowState::kArriving)
         weapon.SetThrowState(ThrowState::kArriving);
-        if (!isCatchable) {
-            weapon.GetSoundManager().PlayArrivingStartSounds(reinterpret_cast<RE::NiAVObject**>(&weapon.projectileModel));
-            weapon.GetSoundManager().PlayArrivingLoopSounds (reinterpret_cast<RE::NiAVObject**>(&weapon.projectileModel));
-        }
+
+    if (!isCatchable && model && !arrivingSoundsStarted) {
+        weapon.GetSoundManager().PlayArrivingStartSounds(reinterpret_cast<RE::NiAVObject**>(&weapon.projectileModel));
+        weapon.GetSoundManager().PlayArrivingLoopSounds (reinterpret_cast<RE::NiAVObject**>(&weapon.projectileModel));
+        arrivingSoundsStarted = true;
     }
     if (isCatchable) {
         if (weapon.GetThrowState() == ThrowState::kArriving)
             weapon.SetThrowState(ThrowState::kArrived);
-        weapon.Catch();
-        return Status::kCompleted;
+        return weapon.QueueCatch() ? Status::kCompleted : Status::kRunning;
     }
 
     InitiateTransform();
@@ -346,7 +350,7 @@ Status ArrivingState::MainProcess(float a_delta, RE::Actor* a_target, RE::NiPoin
         weapon.GetSoundManager().FadeArrivingStartSounds(fadeDuration);
         weapon.GetSoundManager().FadeArrivingLoopSounds (fadeDuration);
         weapon.GetSoundManager().FadeCallingHandSounds  (fadeDuration);
-    } else if (isNear) {
+    } else if (isNear && model) {
         weapon.GetSoundManager().PlayArrivingNearSounds(reinterpret_cast<RE::NiAVObject**>(&weapon.projectileModel));
     }
 

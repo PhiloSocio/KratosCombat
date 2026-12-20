@@ -64,6 +64,7 @@ public:
     void SetState(RelicWeaponState::Type a_type);
 
     bool Call(Caller* a_caller, bool a_justDestroy = false, std::optional<float> a_delay = std::nullopt);
+    bool QueueCatch();
     void Catch(bool a_justDestroy = false);
 
     [[nodiscard]] RelicAbility GetType() const override { return RelicAbility::kSmart; }
@@ -75,6 +76,7 @@ public:
     [[nodiscard]] const RecentHitList<RE::ObjectRefHandle>& GetLastHitForms() const noexcept { return lastHitForms; }
 
     void GetPosition(RE::NiPoint3& a_point);
+    void HoldAtCaller();
     ActorCapability* GetActiveController() const noexcept;
 
     void Update(float a_delta) override;
@@ -93,8 +95,13 @@ public:
     bool resetStateOnUpdate = false;
 
 private:
+    static void ProcessQueuedCatch(std::uint64_t a_relicIdentity, RE::ProjectileHandle a_projectileHandle, std::uint32_t a_attempt = 0u);
+
     SmartRelicWeapon& smartWeapon;
     std::uint64_t delayedCallTaskID = 0u;
+    std::atomic_bool catchPending = false;
+    std::atomic_bool catchReady = false;
+    std::atomic<float> catchReadyTime = 0.f;
     RE::BGSProjectile* ArrivingWeaponDummyProjectile = nullptr;
     RE::TESAmmo* ArrivingWeaponDummyAmmo = nullptr;
 };

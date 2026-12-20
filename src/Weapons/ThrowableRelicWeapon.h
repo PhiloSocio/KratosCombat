@@ -30,6 +30,8 @@ public:
     bool Initialize() override;
     void Update() override;
     void OnEquip(BaseActor* a_actor) override;
+    [[nodiscard]] bool CacheWeaponModel(RE::NiAVObject* a_sourceModel) noexcept;
+    [[nodiscard]] RE::NiPointer<RE::NiNode> GetCachedWeaponModel() const noexcept { return weaponModel; }
     void OnMenuOpenCloseEvent(const bool a_opening) override;
 
     [[nodiscard]] RE::BGSProjectile* CreateBaseProjectile(const char* a_editorID, const char* a_name);
@@ -45,6 +47,7 @@ public:
     [[nodiscard]] ThrownWeapon* GetThrownWeapon(RE::Projectile* a_projectile) const noexcept;
     [[nodiscard]] ThrownWeapon* GetLastThrownWeapon() const noexcept { return lastThrownWeapon; }
     [[nodiscard]] bool HasActiveThrownWeapon() const noexcept;
+    [[nodiscard]] bool HasStuckedThrownWeapon() const noexcept;
 
     bool Throw(Thrower* a_thrower, RotationType a_rotationType, std::optional<ProjectileRot> a_pRot = std::nullopt, std::optional<RE::NiPoint3> a_origin = std::nullopt, ThrowType a_throwType = ThrowType::kNormalThrow, float a_chargeDuration = 0.f);
     bool RegisterAuxiliaryProjectile(RE::Projectile* a_projectile, const RE::ProjectileHandle& a_handle);
@@ -67,6 +70,7 @@ protected:
     void CleanupThrownWeapons();
     bool RetireConflictingProjectile(RE::Projectile* a_projectile);
     bool RebindProjectile(ThrownWeapon& a_weapon, RE::Projectile* a_projectile, const RE::ProjectileHandle& a_handle);
+    bool RestoreLastThrownWeapon();
 
     RE::ObjectRefHandle droppedWeaponKeep;
 
@@ -89,6 +93,7 @@ protected:
     RE::BGSProjectile* ThrowableWeaponDummyProjectile = nullptr;
     RE::TESAmmo* ThrowableWeaponDummyAmmo = nullptr;
     RE::TESObjectLIGH* ThrowableWeaponLight = nullptr;
+    RE::NiPointer<RE::NiNode> weaponModel;
 
     using ThrownWeapons = std::unordered_map<RE::Projectile*, std::unique_ptr<ThrownWeapon>>;
     ThrownWeapons thrownWeapons;

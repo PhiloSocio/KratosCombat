@@ -4,6 +4,7 @@
 
 class RelicWeapon;
 class ActorCapability;
+class ThrownWeapon;
 
 using ActorCapabilityPtr = std::unique_ptr<ActorCapability>;
 
@@ -15,8 +16,10 @@ public:
     using RelicIdentity = std::uint64_t;
 
     void OnEquip(RelicWeapon* a_relic);
+    void TouchKnownRelic(const RelicWeapon* a_relic);
     void BeforeDamage(RE::Actor* a_target, RE::HitData& a_this);
     void BeforeDamage(RE::Projectile* a_projectile, const bool a_isVictim);
+    virtual void OnThrownRelicHit(ThrownWeapon& a_weapon, RE::Actor* a_victim) {}
 
     virtual void Update(float a_delta);
     virtual void DoAction(const ActionType a_action);  // Dispatcher: BaseActor owns the action flow
@@ -101,7 +104,8 @@ public:
     [[nodiscard]] bool GetUnequipWhenAnimEnds() const { return unequipWhenAnimEnds; };
 
     void CallWeapon();
-    void ThrowWeapon(const RotationType a_rotationType, const ThrowType a_throwType);
+    void ThrowWeapon(const RotationType a_rotationType, const ThrowType a_throwType, const std::optional<ThrowSnapshot>& a_snapshot = std::nullopt);
+    [[nodiscard]] static std::optional<ThrowSnapshot> CaptureThrowSnapshot(RE::Actor* a_actor);
     void StartChargingThrow();
     void StopChargingThrow();
     void StartWeaponCharging();

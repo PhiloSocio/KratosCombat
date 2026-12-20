@@ -1,6 +1,7 @@
 #include "settings.h"
 #include "SKSEMenuFramework.h"
 #include "util.h"
+#include "events.h"
 
 #ifdef KRATOS_COMBAT_3
     #include "RelicManager.h"
@@ -10,15 +11,37 @@
 
 namespace
 {
-    constexpr float kDegreesToRadians = 0.017453292f;
-    constexpr float kRadiansToDegrees = 57.2957795f;
+    namespace MF = SKSEMenuFramework;
+    namespace Im = ImGuiMCP;
 
-    std::atomic_bool menuApplyQueued = false;
+    std::atomic<AsyncUtil::TaskManager::TaskID> menuApplyTaskID = 0;
     std::atomic_bool pendingSettingsWrite = false;
     std::atomic_bool pendingEquipmentChange = false;
     std::atomic_bool pendingRageChange = false;
+    uint32_t* pendingKeyBinding = nullptr;
 
-    void QueueMenuSettingsApply(const bool a_equipmentChanged, const bool a_rageChanged)
+    void ApplyQueuedMenuSettings()
+    {
+        menuApplyTaskID.store(0, std::memory_order_release);
+
+        const bool applyEquipment = pendingEquipmentChange.exchange(false, std::memory_order_acq_rel);
+        const bool applyRage = pendingRageChange.exchange(false, std::memory_order_acq_rel);
+        const bool saveSettings = pendingSettingsWrite.exchange(false, std::memory_order_acq_rel);
+
+#ifdef KRATOS_COMBAT_3
+        if (applyEquipment)
+            RelicManager::GetSingleton()->OnConfigClose();
+        if (applyRage)
+            RelicManager::GetSingleton()->OnRageConfigChanged();
+#else
+        if (applyEquipment)
+            WeaponIdentify::WeaponCheck(true);
+#endif
+        if (saveSettings)
+            Config::CheckConfig(true);
+    }
+
+    void QueueMenuSettingsApply(const bool a_equipmentChanged, const bool a_rageChanged, const bool a_immediate = false)
     {
         pendingSettingsWrite.store(true, std::memory_order_release);
         if (a_equipmentChanged)
@@ -26,29 +49,10 @@ namespace
         if (a_rageChanged)
             pendingRageChange.store(true, std::memory_order_release);
 
-        bool expected = false;
-        if (!menuApplyQueued.compare_exchange_strong(expected, true, std::memory_order_acq_rel))
-            return;
-
-        AsyncUtil::TaskManager::GetSingleton().AddDelayedTask(0.f, []() {
-            menuApplyQueued.store(false, std::memory_order_release);
-
-            const bool applyEquipment = pendingEquipmentChange.exchange(false, std::memory_order_acq_rel);
-            const bool applyRage = pendingRageChange.exchange(false, std::memory_order_acq_rel);
-            const bool saveSettings = pendingSettingsWrite.exchange(false, std::memory_order_acq_rel);
-
-#ifdef KRATOS_COMBAT_3
-            if (applyEquipment)
-                RelicManager::GetSingleton()->OnConfigClose();
-            if (applyRage)
-                RelicManager::GetSingleton()->OnRageConfigChanged();
-#else
-            if (applyEquipment)
-                WeaponIdentify::WeaponCheck(true);
-#endif
-            if (saveSettings)
-                Config::CheckConfig(true);
-        });
+        auto& taskManager = AsyncUtil::TaskManager::GetSingleton();
+        if (const auto previousTask = menuApplyTaskID.exchange(0, std::memory_order_acq_rel))
+            taskManager.CancelTask(previousTask);
+        menuApplyTaskID.store(taskManager.AddDelayedTask(a_immediate ? 0.f : 0.35f, ApplyQueuedMenuSettings), std::memory_order_release);
     }
 
     std::filesystem::path GetGameRoot()
@@ -98,321 +102,630 @@ namespace
         }
     }
 
-    void __stdcall RenderSettings()
-    {
-        using namespace ImGuiMCP;
+    constexpr auto kHoverTip = ImGuiMCP::ImGuiHoveredFlags_ForTooltip | ImGuiMCP::ImGuiHoveredFlags_AllowWhenDisabled;
 
+    struct MenuChanges
+    {
         bool changed = false;
         bool equipmentChanged = false;
         bool rageChanged = false;
+    };
 
-        auto floatSlider = [&](const char* a_label, float& a_value, const float a_min, const float a_max, const char* a_format = "%.2f") -> bool {
-            PushID(a_label);
-            Text("%s", a_label);
-            SetNextItemWidth(-1.f);
-            const bool valueChanged = SliderFloat("##value", &a_value, a_min, a_max, a_format);
-            PopID();
-            changed |= valueChanged;
-            return valueChanged;
-        };
-        auto intSlider = [&](const char* a_label, int& a_value, const int a_min, const int a_max) -> bool {
-            PushID(a_label);
-            Text("%s", a_label);
-            SetNextItemWidth(-1.f);
-            const bool valueChanged = SliderInt("##value", &a_value, a_min, a_max);
-            PopID();
-            changed |= valueChanged;
-            return valueChanged;
-        };
-        auto checkbox = [&](const char* a_label, bool& a_value) -> bool {
-            PushID(a_label);
-            const bool valueChanged = Checkbox(a_label, &a_value);
-            PopID();
-            changed |= valueChanged;
-            return valueChanged;
-        };
-        auto combo = [&](const char* a_label, int* a_value, const char* const a_items[], const int a_itemCount) -> bool {
-            PushID(a_label);
-            Text("%s", a_label);
-            SetNextItemWidth(-1.f);
-            const bool valueChanged = Combo("##value", a_value, a_items, a_itemCount);
-            PopID();
-            changed |= valueChanged;
-            return valueChanged;
-        };
-        auto keybind = [&](const char* a_label, uint32_t& a_key) {
-            PushID(a_label);
-            Text("%s", a_label);
-            int value = static_cast<int32_t>(a_key);
-            SetNextItemWidth(-1.f);
-            if (InputInt("##value", &value)) {
-                a_key = static_cast<uint32_t>(value);
-                changed = true;
-            }
-            PopID();
-        };
+    struct RowLabel
+    {
+        bool hovered = false;
+        float top = 0.f;
+        float bottom = 0.f;
+    };
 
-        BeginChild("##KratosCombatSettings", ImVec2(0.f, 0.f), ImGuiChildFlags_Border);
+    RowLabel hoveredLabel;
 
-        Text("KRATOS COMBAT");
-        SameLine();
-        TextDisabled("GAMEPLAY CONFIGURATION");
-        TextDisabled("Weapon systems, Spartan Rage, visuals and controls");
-        Separator();
-
-        if (BeginTabBar("##KratosCombatTabs", ImGuiTabBarFlags_None)) {
-            if (BeginTabItem("Combat")) {
-                if (BeginTable("##CombatTable", 2, ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_PadOuterX)) {
-                    TableNextColumn();
-                    SeparatorText("Damage");
-                    floatSlider("Barehanded damage multiplier", Config::BarehandedDamageMult, 0.f, 10.f, "%.1f");
-                    floatSlider("Throwing damage multiplier", Config::ThrowingDamageMult, 0.f, 10.f, "%.1f");
-
-                    SeparatorText("Charge");
-                    floatSlider("Enchantment magnitude", Config::ChargeMagnitude, 1.1f, 3.f, "%.1f");
-                    int chargeHitCount = static_cast<int>(Config::ChargeHitCount);
-                    if (intSlider("Hits before charge reset", chargeHitCount, 1, 9))
-                        Config::ChargeHitCount = static_cast<uint32_t>(chargeHitCount);
-
-                    TableNextColumn();
-                    SeparatorText("Throwing");
-                    floatSlider("Throw speed", Config::ThrowSpeed, 1000.f, 12000.f, "%.0f cm/s");
-
-                    float throwRotationSpeed = Config::ThrowRotationSpeed * kRadiansToDegrees;
-                    if (floatSlider("Throw rotation speed", throwRotationSpeed, 0.f, 4096.f, "%.0f deg/s")) {
-                        Config::ThrowRotationSpeed = throwRotationSpeed * kDegreesToRadians;
-                        changed = true;
-                    }
-
-                    float throwRotationSpeedM = Config::ThrowRotationSpeedM * kRadiansToDegrees;
-                    if (floatSlider("Power throw rotation speed", throwRotationSpeedM, 0.f, 4096.f, "%.0f deg/s")) {
-                        Config::ThrowRotationSpeedM = throwRotationSpeedM * kDegreesToRadians;
-                        changed = true;
-                    }
-                    EndTable();
-                }
-                EndTabItem();
-            }
-
-            if (BeginTabItem("Recall")) {
-                if (BeginTable("##RecallTable", 2, ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_PadOuterX)) {
-                    TableNextColumn();
-                    SeparatorText("Arrival behaviour");
-                    floatSlider("Arrival time", Config::ArrivalTime, 0.24f, 2.f, "%.2f s");
-                    floatSlider("Catching threshold", Config::CatchingTreshold, 3.f, 30.f, "%.0f cm");
-                    floatSlider("Arrival angle snap", Config::ArrivalAngleSnap, 0.f, 1.f, "%.2f");
-                    float mjolnirDelay = Config::MjolnirArrivingDelay.value_or(0.f);
-                    if (floatSlider("Mjolnir arrival delay", mjolnirDelay, 0.f, 1.f, "%.2f s")) {
-                        Config::MjolnirArrivingDelay = mjolnirDelay > 0.005f ? std::optional<float>{ mjolnirDelay } : std::nullopt;
-                        changed = true;
-                    }
-                    checkbox("Disable damage while arriving", Config::DontDamageWhileArrive);
-
-                    SeparatorText("Arrival speed");
-                    floatSlider("Maximum arrival speed", Config::MaxArrivalSpeed, 1000.f, 12000.f, "%.0f cm/s");
-                    floatSlider("Minimum arrival speed", Config::MinArrivalSpeed, 0.f, 2400.f, "%.0f cm/s");
-
-                    TableNextColumn();
-                    SeparatorText("Rotation");
-                    float arrivalRotationSpeed = Config::ArrivalRotationSpeed * kRadiansToDegrees;
-                    if (floatSlider("Arrival rotation speed", arrivalRotationSpeed, 0.f, 2048.f, "%.0f deg/s")) {
-                        Config::ArrivalRotationSpeed = arrivalRotationSpeed * kDegreesToRadians;
-                        changed = true;
-                    }
-                    float arrivalRotationSpeedM = Config::ArrivalRotationSpeedM * kRadiansToDegrees;
-                    if (floatSlider("Power arrival rotation speed", arrivalRotationSpeedM, 0.f, 2048.f, "%.0f deg/s")) {
-                        Config::ArrivalRotationSpeedM = arrivalRotationSpeedM * kDegreesToRadians;
-                        changed = true;
-                    }
-                    float arrivalRoadCurve = std::asin(std::clamp(Config::ArrivalRoadCurveMagnitude, -1.f, 1.f)) * kRadiansToDegrees;
-                    if (floatSlider("Arrival road curve", arrivalRoadCurve, 0.f, 90.f, "%.0f deg")) {
-                        Config::ArrivalRoadCurveMagnitude = std::sin(arrivalRoadCurve * kDegreesToRadians);
-                        changed = true;
-                    }
-
-                    SeparatorText("Axe impact angle");
-                    float maxAxeStuckAngle = Config::MaxAxeStuckAngle * kRadiansToDegrees;
-                    if (floatSlider("Maximum stuck angle", maxAxeStuckAngle, 0.f, 360.f, "%.0f deg")) {
-                        Config::MaxAxeStuckAngle = maxAxeStuckAngle * kDegreesToRadians;
-                        changed = true;
-                    }
-                    float minAxeStuckAngle = Config::MinAxeStuckAngle * kRadiansToDegrees;
-                    if (floatSlider("Minimum stuck angle", minAxeStuckAngle, 0.f, 360.f, "%.0f deg")) {
-                        Config::MinAxeStuckAngle = minAxeStuckAngle * kDegreesToRadians;
-                        changed = true;
-                    }
-                    EndTable();
-                }
-                EndTabItem();
-            }
-
-            if (BeginTabItem("Relics")) {
-                if (BeginTable("##RelicsTable", 2, ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_PadOuterX)) {
-                    TableNextColumn();
-                    SeparatorText("Equipment registration");
-                    static constexpr const char* relicTypes[] = {
-                        "None", "Leviathan Axe", "Blades of Chaos", "Draupnir Spear", "Blade of Olympus", "Mjolnir", "Trident"
-                    };
-                    if (Config::SpecialWeapon) {
-                        int specialWeapon = std::clamp(static_cast<int>(Config::SpecialWeapon->value), 0, static_cast<int>(std::size(relicTypes)) - 1);
-                        if (combo("Special weapon", &specialWeapon, relicTypes, static_cast<int>(std::size(relicTypes)))) {
-                            Config::SpecialWeapon->value = static_cast<float>(specialWeapon);
-                            changed = true;
-                            equipmentChanged = true;
-                        }
-                    }
-
-                    static constexpr const char* shieldTypes[] = {
-                        "None", "Guardian Shield", "Dauntless Shield", "Stone Wall Shield", "Shatter Star Shield", "Onslaught Shield"
-                    };
-                    if (Config::SpecialShield) {
-                        int specialShield = std::clamp(static_cast<int>(Config::SpecialShield->value), 0, static_cast<int>(std::size(shieldTypes)) - 1);
-                        if (combo("Special shield", &specialShield, shieldTypes, static_cast<int>(std::size(shieldTypes)))) {
-                            Config::SpecialShield->value = static_cast<float>(specialShield);
-                            changed = true;
-                            equipmentChanged = true;
-                        }
-                    }
-
-                    SeparatorText("Blades of Chaos");
-                    checkbox("Retro moveset", Config::RetroMoveset);
-                    TextDisabled("Requires the updated Blades of Chaos plugin assets.");
-
-                    TableNextColumn();
-                    SeparatorText("Draupnir");
-                    floatSlider("Explosion interval", Config::DraupnirExplosionsInterval, 0.1f, 1.6f, "%.2f s");
-                    int draupnirSpearCount = static_cast<int>(Config::DraupnirSpearCount + 1u);
-                    if (intSlider("Explodable spear count", draupnirSpearCount, 1, 9))
-                        Config::DraupnirSpearCount = static_cast<uint32_t>(draupnirSpearCount - 1);
-                    TextDisabled("Maximum count: 9 spears.");
-                    EndTable();
-                }
-                EndTabItem();
-            }
-
-            if (BeginTabItem("Spartan Rage")) {
-                if (BeginTable("##RageTable", 2, ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_PadOuterX)) {
-                    TableNextColumn();
-                    SeparatorText("Rage configuration");
-                    static constexpr const char* rageTypes[] = { "Fury", "Valor", "Wrath", "Legacy" };
-                    int rageType = std::clamp(static_cast<int>(Config::RageType), 0, 3);
-                    if (combo("Rage type", &rageType, rageTypes, static_cast<int>(std::size(rageTypes)))) {
-                        Config::RageType = static_cast<uint8_t>(rageType);
-                        changed = true;
-                        rageChanged = true;
-                    }
-                    if (Config::RageLimit) {
-                        if (floatSlider("Rage limit", Config::RageLimit->value, 60.f, 6000.f, "%.0f")) {
-                            changed = true;
-                            rageChanged = true;
-                        }
-                    }
-                    if (Config::RageBuffRate) {
-                        if (floatSlider("Rage increase rate", Config::RageBuffRate->value, 1.f, 600.f, "%.0f")) {
-                            changed = true;
-                            rageChanged = true;
-                        }
-                    }
-                    if (Config::RageDamageRate) {
-                        if (floatSlider("Rage decrease rate", Config::RageDamageRate->value, 1.f, 600.f, "%.0f")) {
-                            changed = true;
-                            rageChanged = true;
-                        }
-                    }
-                    if (Config::RageAmount) {
-                        if (floatSlider("Current rage", Config::RageAmount->value, 0.f, 6000.f, "%.0f")) {
-                            changed = true;
-                            rageChanged = true;
-                        }
-                    }
-
-                    TableNextColumn();
-                    SeparatorText("Rage bar");
-                    checkbox("Show rage bar", Config::RageBarOpen);
-                    int rageBarX = static_cast<int>(Config::RageBarPosX);
-                    if (intSlider("Position X", rageBarX, 0, 3840))
-                        Config::RageBarPosX = static_cast<uint32_t>(rageBarX);
-                    int rageBarY = static_cast<int>(Config::RageBarPosY);
-                    if (intSlider("Position Y", rageBarY, 0, 2160))
-                        Config::RageBarPosY = static_cast<uint32_t>(rageBarY);
-                    int rageBarScaleX = static_cast<int>(Config::RageBarScaleX);
-                    if (intSlider("Width", rageBarScaleX, 1, 200))
-                        Config::RageBarScaleX = static_cast<uint32_t>(rageBarScaleX);
-                    int rageBarScaleY = static_cast<int>(Config::RageBarScaleY);
-                    if (intSlider("Height", rageBarScaleY, 1, 200))
-                        Config::RageBarScaleY = static_cast<uint32_t>(rageBarScaleY);
-                    int rageBarRotation = static_cast<int>(Config::RageBarRot);
-                    if (intSlider("Rotation", rageBarRotation, 0, 359))
-                        Config::RageBarRot = static_cast<uint32_t>(rageBarRotation);
-                    int rageBarTransparency = static_cast<int>(Config::RageBarTransparency);
-                    if (intSlider("Transparency", rageBarTransparency, 0, 100))
-                        Config::RageBarTransparency = static_cast<uint32_t>(rageBarTransparency);
-                    EndTable();
-                }
-                EndTabItem();
-            }
-
-            if (BeginTabItem("Trails & Input")) {
-                if (BeginTable("##TrailsInputTable", 2, ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_PadOuterX)) {
-                    TableNextColumn();
-                    SeparatorText("Weapon trails");
-                    checkbox("Enable trails", Config::DrawTrails);
-                    checkbox("Use Precision trails", Config::UsePrecisionTrails);
-                    floatSlider("Trail color intensity", Config::TrailColorScaleMult, 0.f, 2.f, "%.2f");
-                    floatSlider("Trail lifetime multiplier", Config::TrailLifetimeMult, 0.2f, 2.f, "%.2f");
-
-                    static constexpr const char* trailColors[] = {
-                        "White", "Ice Blue", "Sky Blue", "Blue", "Yellow", "Gold", "Silver"
-                    };
-                    int leviathanTrailColor = std::clamp(static_cast<int>(Config::TrailColorIndexLeviathan), 0, 6);
-                    if (combo("Leviathan trail color", &leviathanTrailColor, trailColors, static_cast<int>(std::size(trailColors)))) {
-                        Config::TrailColorIndexLeviathan = static_cast<uint32_t>(leviathanTrailColor);
-                        changed = true;
-                    }
-                    int mjolnirTrailColor = std::clamp(static_cast<int>(Config::TrailColorIndexMjolnir), 0, 6);
-                    if (combo("Mjolnir trail color", &mjolnirTrailColor, trailColors, static_cast<int>(std::size(trailColors)))) {
-                        Config::TrailColorIndexMjolnir = static_cast<uint32_t>(mjolnirTrailColor);
-                        changed = true;
-                    }
-                    int draupnirTrailColor = std::clamp(static_cast<int>(Config::TrailColorIndexDraupnir), 0, 6);
-                    if (combo("Draupnir trail color", &draupnirTrailColor, trailColors, static_cast<int>(std::size(trailColors)))) {
-                        Config::TrailColorIndexDraupnir = static_cast<uint32_t>(draupnirTrailColor);
-                        changed = true;
-                    }
-
-                    TableNextColumn();
-                    SeparatorText("Keybindings");
-                    keybind("Weapon call", Config::AxeCallKey);
-                    keybind("Aim", Config::AimKey);
-                    keybind("Runic", Config::RunicKey);
-                    keybind("Finisher", Config::FinisherKey);
-                    keybind("Medium distance", Config::MediumDistanceKey);
-                    keybind("Long distance", Config::LongDistanceKey);
-                    keybind("Power attack", Config::PowerAttackKey);
-                    TextDisabled("Enter Skyrim input scan codes. Use -1 to unbind.");
-                    EndTable();
-                }
-                EndTabItem();
-            }
-
-            if (BeginTabItem("System")) {
-                SeparatorText("Runtime status");
-                Text("SKSEMenuFramework: %s", SKSEMenuFramework::IsInstalled() ? "installed" : "not detected");
-                Text("Advanced Weapon Throwing: %s", Config::IsAdvancedThrowingInstalled ? "installed" : "not installed");
-                Text("Precision: %s", Config::IsPrecisionInstalled ? "installed" : "not installed");
-                checkbox("Verbose logging", Config::DebugModeOpen);
-                SeparatorText("Appearance");
-                TextWrapped("Kratos Combat follows the active SKSEMenuFramework theme. Install a theme preset through SKSEMenuFramework Themes to change the menu palette.");
-                TextDisabled("Settings are saved to Data/SKSE/Plugins/KratosCombat.ini.");
-                EndTabItem();
-            }
-            EndTabBar();
+    struct CompactMenu
+    {
+        CompactMenu()
+        {
+            Im::SetWindowFontScale(0.95f);
+            Im::PushStyleVar(ImGuiMCP::ImGuiStyleVar_ItemSpacing, Im::ImVec2(6.f, 3.f));
+            Im::PushStyleVar(ImGuiMCP::ImGuiStyleVar_FramePadding, Im::ImVec2(4.f, 2.f));
+            Im::PushStyleVar(ImGuiMCP::ImGuiStyleVar_CellPadding, Im::ImVec2(6.f, 2.f));
         }
 
-        EndChild();
+        ~CompactMenu()
+        {
+            Im::PopStyleVar(3);
+            Im::SetWindowFontScale(1.f);
+        }
 
-        if (changed)
-            QueueMenuSettingsApply(equipmentChanged, rageChanged);
+        CompactMenu(const CompactMenu&) = delete;
+        CompactMenu(CompactMenu&&) = delete;
+        CompactMenu& operator=(const CompactMenu&) = delete;
+        CompactMenu& operator=(CompactMenu&&) = delete;
+    };
+
+    uint32_t ThemeColour(const ImGuiMCP::ImGuiCol a_slot)
+    {
+        return Im::GetColorU32(a_slot, 1.f);
+    }
+
+    void Icon(const unsigned a_codepoint)
+    {
+        static std::unordered_map<unsigned, std::string> glyphs;
+        auto it = glyphs.find(a_codepoint);
+        if (it == glyphs.end())
+            it = glyphs.emplace(a_codepoint, FontAwesome::UnicodeToUtf8(a_codepoint)).first;
+
+        FontAwesome::PushSolid();
+        const float width = Im::CalcTextSize(it->second.c_str()).x;
+        Im::PushStyleColor(ImGuiMCP::ImGuiCol_Text, ThemeColour(ImGuiMCP::ImGuiCol_HeaderHovered));
+        Im::TextUnformatted(it->second.c_str());
+        Im::PopStyleColor();
+        FontAwesome::Pop();
+        Im::SameLine(0.f, std::max(Im::GetFontSize() * 1.35f - width, 0.f) + Im::GetStyle()->ItemSpacing.x);
+    }
+
+    struct FrameMark
+    {
+        Im::ImVec2 start{};
+        float width = 0.f;
+    };
+
+    std::vector<FrameMark> frameMarks;
+
+    void BeginFrame()
+    {
+        Im::Dummy(Im::ImVec2(0.f, 3.f));
+        FrameMark mark;
+        mark.start = Im::GetCursorScreenPos();
+        mark.width = Im::GetContentRegionAvail().x;
+        frameMarks.push_back(mark);
+        Im::Dummy(Im::ImVec2(0.f, 7.f));
+        Im::Indent(8.f);
+    }
+
+    void EndFrame()
+    {
+        Im::Unindent(8.f);
+        Im::Dummy(Im::ImVec2(0.f, 4.f));
+        if (frameMarks.empty()) return;
+
+        const auto mark = frameMarks.back();
+        frameMarks.pop_back();
+        auto* draw = Im::GetWindowDrawList();
+        ImGuiMCP::ImDrawListManager::AddRect(
+            draw,
+            mark.start,
+            Im::ImVec2(mark.start.x + mark.width, Im::GetCursorScreenPos().y),
+            ThemeColour(ImGuiMCP::ImGuiCol_Border),
+            4.f,
+            0,
+            1.f);
+    }
+
+    void PageHeader(const unsigned a_icon, const char* a_title, const char* a_note)
+    {
+        Icon(a_icon);
+        Im::PushStyleColor(ImGuiMCP::ImGuiCol_Text, ThemeColour(ImGuiMCP::ImGuiCol_HeaderHovered));
+        Im::TextUnformatted(a_title);
+        Im::PopStyleColor();
+        if (a_note && *a_note) {
+            Im::SameLine();
+            Im::TextDisabled("%s", a_note);
+        }
+        Im::PushStyleColor(ImGuiMCP::ImGuiCol_Separator, ThemeColour(ImGuiMCP::ImGuiCol_Separator));
+        Im::Separator();
+        Im::PopStyleColor();
+        Im::Spacing();
+    }
+
+    bool Group(const unsigned a_icon, const char* a_title, const char* a_id, const bool a_open = true)
+    {
+        Icon(a_icon);
+        const auto label = std::format("{}###{}", a_title, a_id);
+        const auto* header = Im::GetStyleColorVec4(ImGuiMCP::ImGuiCol_Header);
+        const auto* hovered = Im::GetStyleColorVec4(ImGuiMCP::ImGuiCol_HeaderHovered);
+        const auto* active = Im::GetStyleColorVec4(ImGuiMCP::ImGuiCol_HeaderActive);
+        if (header) Im::PushStyleColor(ImGuiMCP::ImGuiCol_Header, *header);
+        if (hovered) Im::PushStyleColor(ImGuiMCP::ImGuiCol_HeaderHovered, *hovered);
+        if (active) Im::PushStyleColor(ImGuiMCP::ImGuiCol_HeaderActive, *active);
+        const bool open = Im::CollapsingHeader(label.c_str(), a_open ? ImGuiMCP::ImGuiTreeNodeFlags_DefaultOpen : 0);
+        Im::PopStyleColor(static_cast<int>(header != nullptr) + static_cast<int>(hovered != nullptr) + static_cast<int>(active != nullptr));
+        return open;
+    }
+
+    bool BeginRows(const char* a_id)
+    {
+        BeginFrame();
+        constexpr auto flags = ImGuiMCP::ImGuiTableFlags_SizingStretchProp |
+                               ImGuiMCP::ImGuiTableFlags_NoSavedSettings |
+                               ImGuiMCP::ImGuiTableFlags_PadOuterX;
+        if (!Im::BeginTable(a_id, 2, flags)) {
+            EndFrame();
+            return false;
+        }
+        Im::TableSetupColumn("Setting", ImGuiMCP::ImGuiTableColumnFlags_WidthStretch, 0.42f, 1);
+        Im::TableSetupColumn("Value", ImGuiMCP::ImGuiTableColumnFlags_WidthStretch, 0.58f, 2);
+        return true;
+    }
+
+    void EndRows()
+    {
+        Im::EndTable();
+        EndFrame();
+        Im::Spacing();
+        hoveredLabel = {};
+    }
+
+    void Row(const char* a_label, const bool a_stretch = true)
+    {
+        Im::TableNextRow();
+        Im::TableNextColumn();
+        Im::AlignTextToFramePadding();
+        Im::TextUnformatted(a_label);
+        hoveredLabel.hovered = Im::IsItemHovered(kHoverTip);
+        hoveredLabel.top = Im::GetItemRectMin().y;
+        hoveredLabel.bottom = Im::GetItemRectMax().y;
+        Im::TableNextColumn();
+        if (a_stretch)
+            Im::SetNextItemWidth(Im::GetContentRegionAvail().x);
+    }
+
+    void ShowHelpTip(const char* a_text)
+    {
+        Im::BeginTooltip();
+        Im::PushTextWrapPos(Im::GetFontSize() * 30.f);
+        Im::TextUnformatted(a_text);
+        Im::PopTextWrapPos();
+        Im::EndTooltip();
+    }
+
+    void Help(const char* a_text, const bool a_onControl = true)
+    {
+        if (!a_text || !*a_text)
+            return;
+        const bool controlHovered = a_onControl && Im::IsItemHovered(kHoverTip) && !Im::IsItemActive();
+        Im::SameLine();
+        Im::TextDisabled("(?)");
+        const bool markerHovered = Im::IsItemHovered(ImGuiMCP::ImGuiHoveredFlags_AllowWhenDisabled);
+        const float top = Im::GetItemRectMin().y;
+        const float bottom = Im::GetItemRectMax().y;
+        const bool labelHovered = hoveredLabel.hovered && hoveredLabel.top < bottom && hoveredLabel.bottom > top;
+        if (controlHovered || markerHovered || labelHovered)
+            ShowHelpTip(a_text);
+    }
+
+    bool FloatRow(const char* a_id, const char* a_label, float& a_value, const float a_min, const float a_max,
+        const char* a_format = "%.2f", const char* a_help = nullptr)
+    {
+        Row(a_label);
+        Im::PushID(a_id);
+        const bool changed = Im::SliderFloat("###value", &a_value, a_min, a_max, a_format, ImGuiMCP::ImGuiSliderFlags_AlwaysClamp);
+        Im::PopID();
+        Help(a_help);
+        return changed;
+    }
+
+    bool IntRow(const char* a_id, const char* a_label, int& a_value, const int a_min, const int a_max,
+        const char* a_format = "%d", const char* a_help = nullptr)
+    {
+        Row(a_label);
+        Im::PushID(a_id);
+        const bool changed = Im::SliderInt("###value", &a_value, a_min, a_max, a_format, ImGuiMCP::ImGuiSliderFlags_AlwaysClamp);
+        Im::PopID();
+        Help(a_help);
+        return changed;
+    }
+
+    bool CheckboxRow(const char* a_id, const char* a_label, bool& a_value, const char* a_help = nullptr)
+    {
+        Row(a_label, false);
+        Im::PushID(a_id);
+        const bool changed = Im::Checkbox("###value", &a_value);
+        Im::PopID();
+        Help(a_help);
+        return changed;
+    }
+
+    bool ComboRow(const char* a_id, const char* a_label, int& a_value, const char* const a_items[], const int a_count,
+        const char* a_help = nullptr)
+    {
+        Row(a_label);
+        Im::PushID(a_id);
+        const bool changed = Im::Combo("###value", &a_value, a_items, a_count);
+        Im::PopID();
+        Help(a_help);
+        return changed;
+    }
+
+    bool ColorRow(const char* a_id, const char* a_label, RE::NiColorA& a_value, const RE::NiColorA& a_default, const char* a_help = nullptr)
+    {
+        Row(a_label, false);
+        float color[3]{ a_value.red, a_value.green, a_value.blue };
+        Im::PushID(a_id);
+        Im::SetNextItemWidth(68.f);
+        const bool changed = Im::ColorEdit3("###swatch", color, ImGuiMCP::ImGuiColorEditFlags_NoInputs);
+        if (changed) {
+            a_value.red = color[0];
+            a_value.green = color[1];
+            a_value.blue = color[2];
+        }
+        Im::SameLine();
+        const bool reset = a_value.red != a_default.red || a_value.green != a_default.green || a_value.blue != a_default.blue;
+        Im::BeginDisabled(!reset);
+        const bool resetClicked = Im::SmallButton("Reset###reset");
+        Im::EndDisabled();
+        if (resetClicked) {
+            a_value = a_default;
+        }
+        Im::PopID();
+        Help(a_help ? a_help : "Click the colour swatch to open the full RGB picker. Reset restores the default colour.", false);
+        return changed || resetClicked;
+    }
+
+    std::string KeyName(const uint32_t a_code)
+    {
+        static const std::unordered_map<uint32_t, const char*> names{
+            { 0x01, "Esc" }, { 0x0E, "Backspace" }, { 0x0F, "Tab" }, { 0x1C, "Enter" }, { 0x1D, "Left Ctrl" },
+            { 0x2A, "Left Shift" }, { 0x36, "Right Shift" }, { 0x38, "Left Alt" }, { 0x39, "Space" },
+            { 0x3A, "Caps Lock" }, { 0x3B, "F1" }, { 0x3C, "F2" }, { 0x3D, "F3" }, { 0x3E, "F4" },
+            { 0x3F, "F5" }, { 0x40, "F6" }, { 0x41, "F7" }, { 0x42, "F8" }, { 0x43, "F9" }, { 0x44, "F10" },
+            { 0x57, "F11" }, { 0x58, "F12" }, { 0xC5, "Pause" }, { 0xC7, "Home" }, { 0xC8, "Up" },
+            { 0xC9, "Page Up" }, { 0xCB, "Left" }, { 0xCD, "Right" }, { 0xCF, "End" }, { 0xD0, "Down" },
+            { 0xD1, "Page Down" }, { 0xD2, "Insert" }, { 0xD3, "Delete" },
+            { 0x02, "1" }, { 0x03, "2" }, { 0x04, "3" }, { 0x05, "4" }, { 0x06, "5" }, { 0x07, "6" },
+            { 0x08, "7" }, { 0x09, "8" }, { 0x0A, "9" }, { 0x0B, "0" }, { 0x0C, "-" }, { 0x0D, "=" },
+            { 0x10, "Q" }, { 0x11, "W" }, { 0x12, "E" }, { 0x13, "R" }, { 0x14, "T" }, { 0x15, "Y" },
+            { 0x16, "U" }, { 0x17, "I" }, { 0x18, "O" }, { 0x19, "P" }, { 0x1E, "A" }, { 0x1F, "S" },
+            { 0x20, "D" }, { 0x21, "F" }, { 0x22, "G" }, { 0x23, "H" }, { 0x24, "J" }, { 0x25, "K" },
+            { 0x26, "L" }, { 0x2C, "Z" }, { 0x2D, "X" }, { 0x2E, "C" }, { 0x2F, "V" }, { 0x30, "B" },
+            { 0x31, "N" }, { 0x32, "M" }
+        };
+        if (a_code == static_cast<uint32_t>(-1))
+            return "Unbound";
+        if (a_code >= 266u && a_code < 282u) {
+            static constexpr const char* gamepadNames[]{ "D-pad Up", "D-pad Down", "D-pad Left", "D-pad Right", "Start", "Back", "Left Stick", "Right Stick", "Left Bumper", "Right Bumper", "A", "B", "X", "Y", "Left Trigger", "Right Trigger" };
+            return std::format("Gamepad {}", gamepadNames[a_code - 266u]);
+        }
+        if (a_code >= 256u && a_code < 266u) {
+            static constexpr const char* mouseNames[]{ "Left Mouse", "Right Mouse", "Middle Mouse", "Mouse 4", "Mouse 5", "Mouse Wheel Up", "Mouse Wheel Down", "Mouse 8", "Mouse 9", "Mouse 10" };
+            return mouseNames[a_code - 256u];
+        }
+        if (auto it = names.find(a_code); it != names.end())
+            return it->second;
+        return std::format("Input 0x{:X}", a_code);
+    }
+
+    bool KeyBindingRow(const char* a_id, const char* a_label, uint32_t& a_value, const char* a_help = nullptr)
+    {
+        Row(a_label, false);
+        Im::PushID(a_id);
+        const bool waiting = pendingKeyBinding == &a_value;
+        const auto buttonLabel = waiting ? "Press a key..." : KeyName(a_value);
+        const bool pressed = Im::Button(buttonLabel.c_str(), Im::ImVec2(154.f, 0.f));
+        if (pressed)
+            pendingKeyBinding = &a_value;
+        Help(waiting ? "Press a keyboard, mouse or controller input. Escape cancels." : a_help, false);
+        Im::SameLine();
+        const bool cleared = Im::SmallButton("Clear");
+        if (cleared) {
+            a_value = static_cast<uint32_t>(-1);
+            pendingKeyBinding = nullptr;
+        }
+        Im::PopID();
+        return cleared;
+    }
+
+    void FinishPage(const MenuChanges& a_changes)
+    {
+        if (a_changes.changed)
+            QueueMenuSettingsApply(a_changes.equipmentChanged, a_changes.rageChanged);
+    }
+
+    void __stdcall RenderCombat()
+    {
+        CompactMenu compact;
+        MenuChanges changes;
+        PageHeader(0xf0e7u, "COMBAT", "Damage, charging and weapon handling");
+
+        if (Group(0xf0e7u, "Damage and charge", "combat-damage")) {
+            if (BeginRows("combat-damage-rows")) {
+                changes.changed |= FloatRow("barehanded-damage", "Barehanded damage multiplier", Config::BarehandedDamageMult, 0.f, 10.f, "%.1f");
+                changes.changed |= FloatRow("throwing-damage", "Throwing damage multiplier", Config::ThrowingDamageMult, 0.f, 10.f, "%.1f");
+                changes.changed |= FloatRow("charge-magnitude", "Enchantment magnitude", Config::ChargeMagnitude, 1.1f, 3.f, "%.1f");
+                int chargeHitCount = static_cast<int>(Config::ChargeHitCount);
+                if (IntRow("charge-hit-count", "Hits before charge reset", chargeHitCount, 1, 9)) {
+                    Config::ChargeHitCount = static_cast<uint32_t>(chargeHitCount);
+                    changes.changed = true;
+                }
+                EndRows();
+            }
+        }
+
+        if (Group(0xf135u, "Throwing", "combat-throwing")) {
+            if (BeginRows("combat-throwing-rows")) {
+                changes.changed |= FloatRow("throw-speed", "Throw speed", Config::ThrowSpeed, 1000.f, 12000.f, "%.0f cm/s");
+                float rotationSpeed = MathUtil::Angle::RadianToDegree(Config::ThrowRotationSpeed);
+                if (FloatRow("throw-rotation", "Throw rotation speed", rotationSpeed, 0.f, 4096.f, "%.0f deg/s")) {
+                    Config::ThrowRotationSpeed = MathUtil::Angle::DegreeToRadian(rotationSpeed);
+                    changes.changed = true;
+                }
+                float powerRotationSpeed = MathUtil::Angle::RadianToDegree(Config::ThrowRotationSpeedM);
+                if (FloatRow("power-throw-rotation", "Power throw rotation speed", powerRotationSpeed, 0.f, 4096.f, "%.0f deg/s")) {
+                    Config::ThrowRotationSpeedM = MathUtil::Angle::DegreeToRadian(powerRotationSpeed);
+                    changes.changed = true;
+                }
+                EndRows();
+            }
+        }
+        FinishPage(changes);
+    }
+
+    void __stdcall RenderCalling()
+    {
+        CompactMenu compact;
+        MenuChanges changes;
+        PageHeader(0xf021u, "WEAPON CALLING", "Recall speed, timing, trajectory and impact behaviour");
+
+        if (Group(0xf021u, "Arrival behaviour", "calling-arrival")) {
+            if (BeginRows("calling-arrival-rows")) {
+                changes.changed |= FloatRow("arrival-time", "Arrival time", Config::ArrivalTime, 0.24f, 2.f, "%.2f s");
+                changes.changed |= FloatRow("catch-threshold", "Catching threshold", Config::CatchingTreshold, 3.f, 30.f, "%.0f cm");
+                changes.changed |= FloatRow("arrival-angle-snap", "Arrival angle snap", Config::ArrivalAngleSnap, 0.f, 1.f, "%.2f");
+                float mjolnirDelay = Config::MjolnirArrivingDelay.value_or(0.f);
+                if (FloatRow("mjolnir-delay", "Mjolnir arrival delay", mjolnirDelay, 0.f, 1.f, "%.2f s")) {
+                    Config::MjolnirArrivingDelay = mjolnirDelay > 0.005f ? std::optional<float>{ mjolnirDelay } : std::nullopt;
+                    changes.changed = true;
+                }
+                changes.changed |= CheckboxRow("no-arrive-damage", "Disable damage while arriving", Config::DontDamageWhileArrive);
+                EndRows();
+            }
+        }
+
+        if (Group(0xf1deu, "Arrival speed and rotation", "calling-speed")) {
+            if (BeginRows("calling-speed-rows")) {
+                changes.changed |= FloatRow("max-arrival-speed", "Maximum arrival speed", Config::MaxArrivalSpeed, 1000.f, 12000.f, "%.0f cm/s");
+                changes.changed |= FloatRow("min-arrival-speed", "Minimum arrival speed", Config::MinArrivalSpeed, 0.f, 2400.f, "%.0f cm/s");
+                float arrivalRotationSpeed = MathUtil::Angle::RadianToDegree(Config::ArrivalRotationSpeed);
+                if (FloatRow("arrival-rotation-speed", "Arrival rotation speed", arrivalRotationSpeed, 0.f, 2048.f, "%.0f deg/s")) {
+                    Config::ArrivalRotationSpeed = MathUtil::Angle::DegreeToRadian(arrivalRotationSpeed);
+                    changes.changed = true;
+                }
+                float powerArrivalRotationSpeed = MathUtil::Angle::RadianToDegree(Config::ArrivalRotationSpeedM);
+                if (FloatRow("power-arrival-rotation-speed", "Power arrival rotation speed", powerArrivalRotationSpeed, 0.f, 2048.f, "%.0f deg/s")) {
+                    Config::ArrivalRotationSpeedM = MathUtil::Angle::DegreeToRadian(powerArrivalRotationSpeed);
+                    changes.changed = true;
+                }
+                float arrivalRoadCurve = MathUtil::Angle::RadianToDegree(std::asin(std::clamp(Config::ArrivalRoadCurveMagnitude, -1.f, 1.f)));
+                if (FloatRow("arrival-road-curve", "Arrival road curve", arrivalRoadCurve, 0.f, 90.f, "%.0f deg")) {
+                    Config::ArrivalRoadCurveMagnitude = std::sin(MathUtil::Angle::DegreeToRadian(arrivalRoadCurve));
+                    changes.changed = true;
+                }
+                EndRows();
+            }
+        }
+
+        if (Group(0xf0adu, "Axe impact angles", "calling-impact")) {
+            if (BeginRows("calling-impact-rows")) {
+                float maxAxeStuckAngle = MathUtil::Angle::RadianToDegree(Config::MaxAxeStuckAngle);
+                if (FloatRow("max-stuck-angle", "Maximum stuck angle", maxAxeStuckAngle, 0.f, 360.f, "%.0f deg")) {
+                    Config::MaxAxeStuckAngle = MathUtil::Angle::DegreeToRadian(maxAxeStuckAngle);
+                    changes.changed = true;
+                }
+                float minAxeStuckAngle = MathUtil::Angle::RadianToDegree(Config::MinAxeStuckAngle);
+                if (FloatRow("min-stuck-angle", "Minimum stuck angle", minAxeStuckAngle, 0.f, 360.f, "%.0f deg")) {
+                    Config::MinAxeStuckAngle = MathUtil::Angle::DegreeToRadian(minAxeStuckAngle);
+                    changes.changed = true;
+                }
+                EndRows();
+            }
+        }
+        FinishPage(changes);
+    }
+
+    void __stdcall RenderRelics()
+    {
+        CompactMenu compact;
+        MenuChanges changes;
+        PageHeader(0xf0d0u, "RELICS", "Equipment registration and relic-specific options");
+
+        if (Group(0xf0c0u, "Equipment registration", "relic-registration")) {
+            if (BeginRows("relic-registration-rows")) {
+                static constexpr const char* relicTypes[]{ "None", "Leviathan Axe", "Blades of Chaos", "Draupnir Spear", "Blade of Olympus", "Mjolnir", "Trident" };
+                if (Config::SpecialWeapon) {
+                    int specialWeapon = std::clamp(static_cast<int>(Config::SpecialWeapon->value), 0, static_cast<int>(std::size(relicTypes)) - 1);
+                    if (ComboRow("special-weapon", "Special weapon", specialWeapon, relicTypes, static_cast<int>(std::size(relicTypes)))) {
+                        Config::SpecialWeapon->value = static_cast<float>(specialWeapon);
+                        changes.changed = true;
+                        changes.equipmentChanged = true;
+                    }
+                }
+                static constexpr const char* shieldTypes[]{ "None", "Guardian Shield", "Dauntless Shield", "Stone Wall Shield", "Shatter Star Shield", "Onslaught Shield" };
+                if (Config::SpecialShield) {
+                    int specialShield = std::clamp(static_cast<int>(Config::SpecialShield->value), 0, static_cast<int>(std::size(shieldTypes)) - 1);
+                    if (ComboRow("special-shield", "Special shield", specialShield, shieldTypes, static_cast<int>(std::size(shieldTypes)))) {
+                        Config::SpecialShield->value = static_cast<float>(specialShield);
+                        changes.changed = true;
+                        changes.equipmentChanged = true;
+                    }
+                }
+                EndRows();
+            }
+        }
+
+        if (Group(0xf06du, "Blades of Chaos", "relic-blades")) {
+            if (BeginRows("relic-blades-rows")) {
+                changes.changed |= CheckboxRow("retro-moveset", "Retro moveset", Config::RetroMoveset,
+                    "Requires the updated Blades of Chaos plugin assets.");
+                EndRows();
+            }
+        }
+
+        if (Group(0xf0d0u, "Draupnir", "relic-draupnir")) {
+            if (BeginRows("relic-draupnir-rows")) {
+                changes.changed |= FloatRow("draupnir-explosion-interval", "Explosion interval", Config::DraupnirExplosionsInterval, 0.1f, 1.6f, "%.2f s");
+                int spearCount = static_cast<int>(Config::DraupnirSpearCount + 1u);
+                if (IntRow("draupnir-spear-count", "Explodable spear count", spearCount, 1, 9)) {
+                    Config::DraupnirSpearCount = static_cast<uint32_t>(spearCount - 1);
+                    changes.changed = true;
+                }
+                EndRows();
+            }
+        }
+        FinishPage(changes);
+    }
+
+    void __stdcall RenderRage()
+    {
+        CompactMenu compact;
+        MenuChanges changes;
+        PageHeader(0xf004u, "SPARTAN RAGE", "Rage type, resource tuning and HUD layout");
+
+        if (Group(0xf004u, "Rage configuration", "rage-config")) {
+            if (BeginRows("rage-config-rows")) {
+                static constexpr const char* rageTypes[]{ "Fury", "Valor", "Wrath", "Legacy" };
+                int rageType = std::clamp(static_cast<int>(Config::RageType), 0, 3);
+                if (ComboRow("rage-type", "Rage type", rageType, rageTypes, static_cast<int>(std::size(rageTypes)))) {
+                    Config::RageType = static_cast<uint8_t>(rageType);
+                    changes.changed = true;
+                    changes.rageChanged = true;
+                }
+                if (Config::RageLimit)
+                    if (FloatRow("rage-limit", "Rage limit", Config::RageLimit->value, 60.f, 6000.f, "%.0f")) changes.changed = changes.rageChanged = true;
+                if (Config::RageBuffRate)
+                    if (FloatRow("rage-increase-rate", "Rage increase rate", Config::RageBuffRate->value, 1.f, 600.f, "%.0f")) changes.changed = changes.rageChanged = true;
+                if (Config::RageDamageRate)
+                    if (FloatRow("rage-decrease-rate", "Rage decrease rate", Config::RageDamageRate->value, 1.f, 600.f, "%.0f")) changes.changed = changes.rageChanged = true;
+                if (Config::RageAmount)
+                    if (FloatRow("rage-current", "Current rage", Config::RageAmount->value, 0.f, 6000.f, "%.0f")) changes.changed = changes.rageChanged = true;
+                EndRows();
+            }
+        }
+
+        if (Group(0xf080u, "Rage bar", "rage-bar")) {
+            if (BeginRows("rage-bar-rows")) {
+                changes.changed |= CheckboxRow("rage-bar-visible", "Show rage bar", Config::RageBarOpen);
+                int posX = static_cast<int>(Config::RageBarPosX);
+                if (IntRow("rage-bar-x", "Position X", posX, 0, 3840)) { Config::RageBarPosX = static_cast<uint32_t>(posX); changes.changed = true; }
+                int posY = static_cast<int>(Config::RageBarPosY);
+                if (IntRow("rage-bar-y", "Position Y", posY, 0, 2160)) { Config::RageBarPosY = static_cast<uint32_t>(posY); changes.changed = true; }
+                int scaleX = static_cast<int>(Config::RageBarScaleX);
+                if (IntRow("rage-bar-width", "Width", scaleX, 1, 200)) { Config::RageBarScaleX = static_cast<uint32_t>(scaleX); changes.changed = true; }
+                int scaleY = static_cast<int>(Config::RageBarScaleY);
+                if (IntRow("rage-bar-height", "Height", scaleY, 1, 200)) { Config::RageBarScaleY = static_cast<uint32_t>(scaleY); changes.changed = true; }
+                int rotation = static_cast<int>(Config::RageBarRot);
+                if (IntRow("rage-bar-rotation", "Rotation", rotation, 0, 359)) { Config::RageBarRot = static_cast<uint32_t>(rotation); changes.changed = true; }
+                int transparency = static_cast<int>(Config::RageBarTransparency);
+                if (IntRow("rage-bar-transparency", "Transparency", transparency, 0, 100)) { Config::RageBarTransparency = static_cast<uint32_t>(transparency); changes.changed = true; }
+                EndRows();
+            }
+        }
+        FinishPage(changes);
+    }
+
+    void __stdcall RenderTrails()
+    {
+        CompactMenu compact;
+        MenuChanges changes;
+        PageHeader(0xf0e7u, "WEAPON TRAILS", "Visual effects and fully customizable trail colours");
+
+        if (Group(0xf0e7u, "Trail behaviour", "trails-behaviour")) {
+            if (BeginRows("trails-behaviour-rows")) {
+                changes.changed |= CheckboxRow("draw-trails", "Enable trails", Config::DrawTrails);
+                changes.changed |= CheckboxRow("precision-trails", "Use Precision trails", Config::UsePrecisionTrails);
+                changes.changed |= FloatRow("trail-intensity", "Trail color intensity", Config::TrailColorScaleMult, 0.f, 2.f, "%.2f");
+                changes.changed |= FloatRow("trail-lifetime", "Trail lifetime multiplier", Config::TrailLifetimeMult, 0.2f, 2.f, "%.2f");
+                EndRows();
+            }
+        }
+
+        if (Group(0xf1fbu, "Weapon colours", "trails-colours")) {
+            Im::TextDisabled("Click a colour swatch to open the full RGB picker. These values are not limited to a preset palette.");
+            if (BeginRows("trails-colour-rows")) {
+                changes.changed |= ColorRow("leviathan-trail-colour", "Leviathan Axe", Config::TrailColorLeviathan, RE::NiColorA{ 0.6f, 0.9f, 1.f, 1.f });
+                changes.changed |= ColorRow("mjolnir-trail-colour", "Mjolnir", Config::TrailColorMjolnir, RE::NiColorA{ 0.35f, 0.75f, 1.f, 1.f });
+                changes.changed |= ColorRow("draupnir-trail-colour", "Draupnir Spear", Config::TrailColorDraupnir, RE::NiColorA{ 1.f, 0.843f, 0.f, 1.f });
+                EndRows();
+            }
+        }
+        FinishPage(changes);
+    }
+
+    bool __stdcall OnMenuInput(RE::InputEvent* a_event)
+    {
+        if (!pendingKeyBinding || !a_event)
+            return false;
+        for (auto event = a_event; event; event = event->next) {
+            if (!event->HasIDCode() || event->GetEventType() != RE::INPUT_EVENT_TYPE::kButton)
+                continue;
+            auto button = event->AsButtonEvent();
+            if (!button || !button->IsDown())
+                continue;
+            const auto device = event->device.get();
+            const auto rawCode = event->AsIDEvent()->GetIDCode();
+            if (device == RE::INPUT_DEVICE::kKeyboard && rawCode == 0x01) {
+                pendingKeyBinding = nullptr;
+                return true;
+            }
+            const auto code = InputEventTracker::GetOffsettedKeyCode(rawCode, device);
+            if (code == static_cast<uint32_t>(-1))
+                continue;
+            *pendingKeyBinding = code;
+            pendingKeyBinding = nullptr;
+            QueueMenuSettingsApply(false, false);
+            return true;
+        }
+        return false;
+    }
+
+    void __stdcall OnMenuEvent(MF::Model::EventType a_type)
+    {
+        if (a_type == MF::Model::kCloseMenu) {
+            pendingKeyBinding = nullptr;
+            QueueMenuSettingsApply(false, false, true);
+        }
+    }
+
+    void __stdcall RenderControls()
+    {
+        CompactMenu compact;
+        MenuChanges changes;
+        PageHeader(0xf11cu, "CONTROLS", "Bind keyboard, mouse and controller inputs");
+        if (Group(0xf11cu, "Keybindings", "control-keybindings")) {
+            Im::TextDisabled("Select a binding, then press a key or controller button. Escape cancels; Clear removes the binding.");
+            if (BeginRows("control-keybinding-rows")) {
+                changes.changed |= KeyBindingRow("weapon-call", "Weapon call", Config::AxeCallKey);
+                changes.changed |= KeyBindingRow("aim", "Aim", Config::AimKey);
+                changes.changed |= KeyBindingRow("runic", "Runic", Config::RunicKey);
+                changes.changed |= KeyBindingRow("finisher", "Finisher", Config::FinisherKey);
+                changes.changed |= KeyBindingRow("medium-distance", "Medium distance", Config::MediumDistanceKey);
+                changes.changed |= KeyBindingRow("long-distance", "Long distance", Config::LongDistanceKey);
+                changes.changed |= KeyBindingRow("power-attack", "Power attack", Config::PowerAttackKey);
+                EndRows();
+            }
+        }
+        FinishPage(changes);
+    }
+
+    void __stdcall RenderSystem()
+    {
+        CompactMenu compact;
+        MenuChanges changes;
+        PageHeader(0xf05au, "SYSTEM", "Runtime status, diagnostics and configuration");
+        if (Group(0xf05au, "Runtime status", "system-status")) {
+            Im::Text("SKSE Menu Framework: %s", SKSEMenuFramework::IsInstalled() ? "Installed" : "Not detected");
+            Im::Text("Advanced Weapon Throwing: %s", Config::IsAdvancedThrowingInstalled ? "Installed" : "Not installed");
+            Im::Text("Precision: %s", Config::IsPrecisionInstalled ? "Installed" : "Not installed");
+        }
+        if (Group(0xf188u, "Diagnostics", "system-diagnostics")) {
+            if (BeginRows("system-diagnostics-rows")) {
+                changes.changed |= CheckboxRow("verbose-logging", "Verbose logging", Config::DebugModeOpen,
+                    "Enables debug and trace logging. Disable this for normal play.");
+                EndRows();
+            }
+        }
+        if (Group(0xf013u, "Configuration", "system-configuration")) {
+            Im::TextWrapped("Settings are saved to Data/SKSE/Plugins/KratosCombat.ini. The active SKSE Menu Framework theme controls the menu appearance.");
+        }
+        FinishPage(changes);
     }
 }
 
@@ -534,6 +847,31 @@ void Config::ReadConfig(std::filesystem::path a_path)
     ReadIntSetting(ini, "Trails", "uTrailColorIndexLeviathan", TrailColorIndexLeviathan);
     ReadIntSetting(ini, "Trails", "uTrailColorIndexMjolnir", TrailColorIndexMjolnir);
     ReadIntSetting(ini, "Trails", "uTrailColorIndexDraupnir", TrailColorIndexDraupnir);
+    const auto readTrailColor = [&ini](const char* a_prefix, RE::NiColorA& a_color, const uint32_t a_legacyIndex) {
+        const auto redKey = std::format("fTrailColor{}R", a_prefix);
+        const auto greenKey = std::format("fTrailColor{}G", a_prefix);
+        const auto blueKey = std::format("fTrailColor{}B", a_prefix);
+        if (ini.GetValue("Trails", redKey.c_str())) {
+            a_color.red = static_cast<float>(ini.GetDoubleValue("Trails", redKey.c_str(), a_color.red));
+            a_color.green = static_cast<float>(ini.GetDoubleValue("Trails", greenKey.c_str(), a_color.green));
+            a_color.blue = static_cast<float>(ini.GetDoubleValue("Trails", blueKey.c_str(), a_color.blue));
+            a_color.alpha = 1.f;
+            return;
+        }
+        switch (a_legacyIndex) {
+        case 0: a_color = WHITE; break;
+        case 1: a_color = ICEBLUE; break;
+        case 2: a_color = SKYBLUE; break;
+        case 3: a_color = BLUE; break;
+        case 4: a_color = YELLOW; break;
+        case 5: a_color = GOLD; break;
+        case 6: a_color = SILVER; break;
+        default: a_color = WHITE; break;
+        }
+    };
+    readTrailColor("Leviathan", TrailColorLeviathan, TrailColorIndexLeviathan);
+    readTrailColor("Mjolnir", TrailColorMjolnir, TrailColorIndexMjolnir);
+    readTrailColor("Draupnir", TrailColorDraupnir, TrailColorIndexDraupnir);
 
     uint32_t rageType = RageType;
     ReadIntSetting(ini, "Rage", "uRageType", rageType);
@@ -591,22 +929,22 @@ void Config::SaveConfig()
     WriteFloatSetting(ini, "Main", "fBarehandedDamageMult", BarehandedDamageMult);
     WriteFloatSetting(ini, "Main", "fThrowingDamageMult", ThrowingDamageMult);
     WriteFloatSetting(ini, "Main", "fThrowSpeed", ThrowSpeed);
-    WriteFloatSetting(ini, "Main", "fThrowRotationSpeed", ThrowRotationSpeed / kDegreesToRadians);
-    WriteFloatSetting(ini, "Main", "fThrowRotationSpeedM", ThrowRotationSpeedM / kDegreesToRadians);
+    WriteFloatSetting(ini, "Main", "fThrowRotationSpeed", MathUtil::Angle::RadianToDegree(ThrowRotationSpeed));
+    WriteFloatSetting(ini, "Main", "fThrowRotationSpeedM", MathUtil::Angle::RadianToDegree(ThrowRotationSpeedM));
     WriteFloatSetting(ini, "Main", "fArrivalTime", ArrivalTime);
-    WriteFloatSetting(ini, "Main", "fArrivalRotationSpeed", ArrivalRotationSpeed / kDegreesToRadians);
-    WriteFloatSetting(ini, "Main", "fArrivalRotationSpeedM", ArrivalRotationSpeedM / kDegreesToRadians);
-    WriteFloatSetting(ini, "Main", "fArrivalRotationX", ArrivalRotationX / kDegreesToRadians);
-    WriteFloatSetting(ini, "Main", "fArrivalRotationY", ArrivalRotationY / kDegreesToRadians);
-    WriteFloatSetting(ini, "Main", "fArrivalRotationZ", ArrivalRotationZ / kDegreesToRadians);
-    WriteFloatSetting(ini, "Main", "fArrivalRoadCurveMagnitude", std::asin(std::clamp(ArrivalRoadCurveMagnitude, -1.f, 1.f)) / kDegreesToRadians);
+    WriteFloatSetting(ini, "Main", "fArrivalRotationSpeed", MathUtil::Angle::RadianToDegree(ArrivalRotationSpeed));
+    WriteFloatSetting(ini, "Main", "fArrivalRotationSpeedM", MathUtil::Angle::RadianToDegree(ArrivalRotationSpeedM));
+    WriteFloatSetting(ini, "Main", "fArrivalRotationX", MathUtil::Angle::RadianToDegree(ArrivalRotationX));
+    WriteFloatSetting(ini, "Main", "fArrivalRotationY", MathUtil::Angle::RadianToDegree(ArrivalRotationY));
+    WriteFloatSetting(ini, "Main", "fArrivalRotationZ", MathUtil::Angle::RadianToDegree(ArrivalRotationZ));
+    WriteFloatSetting(ini, "Main", "fArrivalRoadCurveMagnitude", MathUtil::Angle::RadianToDegree(std::asin(std::clamp(ArrivalRoadCurveMagnitude, -1.f, 1.f))));
     WriteFloatSetting(ini, "Main", "fCatchingTreshold", CatchingTreshold);
     WriteFloatSetting(ini, "Main", "fArrivalAngleSnap", ArrivalAngleSnap);
     WriteFloatSetting(ini, "Main", "fMjolnirArrivingDelay", MjolnirArrivingDelay.value_or(0.f));
     WriteFloatSetting(ini, "Main", "fMaxArrivalSpeed", MaxArrivalSpeed);
     WriteFloatSetting(ini, "Main", "fMinArrivalSpeed", MinArrivalSpeed);
-    WriteFloatSetting(ini, "Main", "fMaxAxeStuckAngle", MaxAxeStuckAngle / kDegreesToRadians);
-    WriteFloatSetting(ini, "Main", "fMinAxeStuckAngle", MinAxeStuckAngle / kDegreesToRadians);
+    WriteFloatSetting(ini, "Main", "fMaxAxeStuckAngle", MathUtil::Angle::RadianToDegree(MaxAxeStuckAngle));
+    WriteFloatSetting(ini, "Main", "fMinAxeStuckAngle", MathUtil::Angle::RadianToDegree(MinAxeStuckAngle));
     WriteBoolSetting(ini, "Main", "bReturnHProjectileAfterLoops", ReturnHProjectileAfterLoops);
     WriteBoolSetting(ini, "Main", "bDontHitWhileArriving", DontDamageWhileArrive);
     WriteBoolSetting(ini, "Main", "bRetroMoveset", RetroMoveset);
@@ -622,6 +960,15 @@ void Config::SaveConfig()
     WriteIntSetting(ini, "Trails", "uTrailColorIndexLeviathan", TrailColorIndexLeviathan);
     WriteIntSetting(ini, "Trails", "uTrailColorIndexMjolnir", TrailColorIndexMjolnir);
     WriteIntSetting(ini, "Trails", "uTrailColorIndexDraupnir", TrailColorIndexDraupnir);
+    WriteFloatSetting(ini, "Trails", "fTrailColorLeviathanR", TrailColorLeviathan.red);
+    WriteFloatSetting(ini, "Trails", "fTrailColorLeviathanG", TrailColorLeviathan.green);
+    WriteFloatSetting(ini, "Trails", "fTrailColorLeviathanB", TrailColorLeviathan.blue);
+    WriteFloatSetting(ini, "Trails", "fTrailColorMjolnirR", TrailColorMjolnir.red);
+    WriteFloatSetting(ini, "Trails", "fTrailColorMjolnirG", TrailColorMjolnir.green);
+    WriteFloatSetting(ini, "Trails", "fTrailColorMjolnirB", TrailColorMjolnir.blue);
+    WriteFloatSetting(ini, "Trails", "fTrailColorDraupnirR", TrailColorDraupnir.red);
+    WriteFloatSetting(ini, "Trails", "fTrailColorDraupnirG", TrailColorDraupnir.green);
+    WriteFloatSetting(ini, "Trails", "fTrailColorDraupnirB", TrailColorDraupnir.blue);
 
     WriteIntSetting(ini, "Rage", "uRageType", RageType);
     WriteBoolSetting(ini, "Rage", "bRageBarOpen", RageBarOpen);
@@ -676,16 +1023,16 @@ inline void PrepareValues()
     Config::HitRotationZcos = std::cos(Config::HitRotationZ);
     if (Config::HitRotationZcos <= 0.001f && Config::HitRotationZcos >= -0.001f) Config::HitRotationZcos = 0.001f;
 
-    Config::ThrowRotationSpeed *= kDegreesToRadians;
-    Config::ThrowRotationSpeedM *= kDegreesToRadians;
-    Config::ArrivalRoadCurveMagnitude = std::sin(Config::ArrivalRoadCurveMagnitude * kDegreesToRadians);
-    Config::ArrivalRotationSpeed *= kDegreesToRadians;
-    Config::ArrivalRotationSpeedM *= kDegreesToRadians;
-    Config::ArrivalRotationX *= kDegreesToRadians;
-    Config::ArrivalRotationY *= kDegreesToRadians;
-    Config::ArrivalRotationZ *= kDegreesToRadians;
-    Config::MinAxeStuckAngle *= kDegreesToRadians;
-    Config::MaxAxeStuckAngle *= kDegreesToRadians;
+    Config::ThrowRotationSpeed = MathUtil::Angle::DegreeToRadian(Config::ThrowRotationSpeed);
+    Config::ThrowRotationSpeedM = MathUtil::Angle::DegreeToRadian(Config::ThrowRotationSpeedM);
+    Config::ArrivalRoadCurveMagnitude = std::sin(MathUtil::Angle::DegreeToRadian(Config::ArrivalRoadCurveMagnitude));
+    Config::ArrivalRotationSpeed = MathUtil::Angle::DegreeToRadian(Config::ArrivalRotationSpeed);
+    Config::ArrivalRotationSpeedM = MathUtil::Angle::DegreeToRadian(Config::ArrivalRotationSpeedM);
+    Config::ArrivalRotationX = MathUtil::Angle::DegreeToRadian(Config::ArrivalRotationX);
+    Config::ArrivalRotationY = MathUtil::Angle::DegreeToRadian(Config::ArrivalRotationY);
+    Config::ArrivalRotationZ = MathUtil::Angle::DegreeToRadian(Config::ArrivalRotationZ);
+    Config::MinAxeStuckAngle = MathUtil::Angle::DegreeToRadian(Config::MinAxeStuckAngle);
+    Config::MaxAxeStuckAngle = MathUtil::Angle::DegreeToRadian(Config::MaxAxeStuckAngle);
 }
 
 void Config::CheckConfig(const bool a_writeChanges)
@@ -715,6 +1062,15 @@ void Config::CheckConfig(const bool a_writeChanges)
     TrailColorIndexLeviathan = std::min<uint32_t>(TrailColorIndexLeviathan, 6u);
     TrailColorIndexMjolnir = std::min<uint32_t>(TrailColorIndexMjolnir, 6u);
     TrailColorIndexDraupnir = std::min<uint32_t>(TrailColorIndexDraupnir, 6u);
+    const auto clampTrailColor = [](RE::NiColorA& a_color) {
+        a_color.red = std::clamp(a_color.red, 0.f, 1.f);
+        a_color.green = std::clamp(a_color.green, 0.f, 1.f);
+        a_color.blue = std::clamp(a_color.blue, 0.f, 1.f);
+        a_color.alpha = 1.f;
+    };
+    clampTrailColor(TrailColorLeviathan);
+    clampTrailColor(TrailColorMjolnir);
+    clampTrailColor(TrailColorDraupnir);
 
 #ifdef KRATOS_COMBAT_3
 #else
@@ -745,9 +1101,19 @@ void Config::RegisterMenu()
         return;
     }
 
-    SKSEMenuFramework::SetSection("KratosCombat");
-    SKSEMenuFramework::AddSectionItem("Settings", RenderSettings);
-    spdlog::info("Registered Kratos Combat settings menu");
+    SKSEMenuFramework::SetSection("AnArchosCombat");
+    static auto* menuInput = SKSEMenuFramework::AddInputEvent(OnMenuInput);
+    static auto* menuEvents = SKSEMenuFramework::AddEvent(OnMenuEvent, 0.f);
+    static_cast<void>(menuInput);
+    static_cast<void>(menuEvents);
+    SKSEMenuFramework::AddSectionItem("Combat", RenderCombat);
+    SKSEMenuFramework::AddSectionItem("Weapon Calling", RenderCalling);
+    SKSEMenuFramework::AddSectionItem("Relics", RenderRelics);
+    SKSEMenuFramework::AddSectionItem("Spartan Rage", RenderRage);
+    SKSEMenuFramework::AddSectionItem("Weapon Trails", RenderTrails);
+    SKSEMenuFramework::AddSectionItem("Controls", RenderControls);
+    SKSEMenuFramework::AddSectionItem("System", RenderSystem);
+    spdlog::info("Registered AnArchosCombat settings pages with SKSE Menu Framework");
 }
 
 bool Config::CheckForms()

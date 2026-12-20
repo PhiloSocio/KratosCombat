@@ -61,18 +61,24 @@ void BaseActor::OnEquip(RelicWeapon* a_relic)
         if (a_relic) {
             SetLastRightHandRelic(a_relic);
             SetBarehanded(false);
-
-            const auto& end = knownRelics.end();
-            auto it = std::find(knownRelics.begin(), end, a_relic->relicIdentity);
-            if (it == end) {
-                knownRelics.push_back(a_relic->relicIdentity);
-            } else {
-            //    std::rotate(it, std::next(it), end);    //  recent to old
-                std::rotate(it, std::prev(end), end);  //  old to recent
-            }
+            TouchKnownRelic(a_relic);
         } else {
             SetBarehanded(true);
         }
+    }
+}
+
+void BaseActor::TouchKnownRelic(const RelicWeapon* a_relic)
+{
+    if (!a_relic) return;
+
+    const auto& end = knownRelics.end();
+    auto it = std::find(knownRelics.begin(), end, a_relic->relicIdentity);
+    if (it == end) {
+        knownRelics.push_back(a_relic->relicIdentity);
+    } else {
+        std::rotate(it, std::next(it), end);    //  recent to old
+        //    std::rotate(it, std::prev(end), end);  //  old to recent
     }
 }
 
@@ -171,11 +177,32 @@ void BaseActor::CallWeapon()
     if (auto cap = GetCapabilityAs<Caller>()) cap->CallWeapon();
 }
 
-void BaseActor::ThrowWeapon(const RotationType a_rotationType, const ThrowType a_throwType)
+void BaseActor::ThrowWeapon(const RotationType a_rotationType, const ThrowType a_throwType, const std::optional<ThrowSnapshot>& a_snapshot)
 {
     if (auto cap = GetCapabilityAs<Thrower>()) {
-        cap->ThrowWeapon(a_rotationType, a_throwType);
+        cap->ThrowWeapon(a_rotationType, a_throwType, a_snapshot);
     }
+}
+std::optional<ThrowSnapshot> BaseActor::CaptureThrowSnapshot(RE::Actor* a_actor)
+{
+    if (!a_actor) return std::nullopt;
+
+    RE::NiAVObject* rHandBone = nullptr;
+    if      (rHandBone = ObjectUtil::Actor::GetBoneByName(a_actor, "NPC R Finger20 [RF20]"); rHandBone)  {}
+    else if (rHandBone = ObjectUtil::Actor::GetBoneByName(a_actor, "NPC R MagicNode [RMag]"); rHandBone) {}
+    else if (rHandBone = ObjectUtil::Actor::GetBoneByName(a_actor, "NPC R Hand [RHnd]"); rHandBone)      {}
+    const auto weaponBone = ObjectUtil::Actor::GetBoneByName(a_actor, "Weapon");
+    if (!rHandBone || !weaponBone || weaponBone->worldBound.radius <= 0.f) return std::nullopt;
+
+    ThrowSnapshot snapshot;
+    snapshot.handPosition = rHandBone->world.translate;
+    snapshot.handPreviousPosition = rHandBone->previousWorld.translate;
+    snapshot.weaponRotation = weaponBone->world.rotate;
+    snapshot.weaponRadius = weaponBone->worldBound.radius;
+    a_actor->GetLinearVelocity(snapshot.actorVelocity);
+    snapshot.aimAngle = a_actor->GetAimAngle();
+    snapshot.aimHeading = a_actor->GetAimHeading();
+    return snapshot;
 }
 void BaseActor::StartChargingThrow()
 {

@@ -63,7 +63,7 @@ RE::BGSProjectile* ThrowableRelicWeapon::CreateBaseProjectile(const char* a_edit
     projectileBase->model = projectileModelPath;
     projectileBase->data.gravity = 1.f;
     projectileBase->data.speed = 1200.f;
-    projectileBase->data.range = 60000.f;
+    projectileBase->data.range = 69696969.f;    //  critical for arriving weapon projectiles
     projectileBase->data.light = ThrowableWeaponLight;
     projectileBase->data.muzzleFlashLight = nullptr;
     projectileBase->data.tracerChance = 0.f;
@@ -120,6 +120,22 @@ bool ThrowableRelicWeapon::Initialize()
     ThrowableWeaponDummyAmmo = CreateBaseAmmo(ThrowableWeaponDummyProjectile, "DummyAmmo", "Dummy Ammo");
     return ThrowableWeaponDummyProjectile && ThrowableWeaponDummyAmmo;
 }
+bool ThrowableRelicWeapon::CacheWeaponModel(RE::NiAVObject* a_sourceModel) noexcept
+{
+    if (!a_sourceModel)
+        return false;
+    if (weaponModel)
+        return true;
+
+    auto modelObject = a_sourceModel->Clone();
+    auto modelNode = modelObject ? modelObject->AsNode() : nullptr;
+    if (!modelNode || modelNode->GetChildren().empty())
+        return false;
+
+    weaponModel.reset(modelNode);
+    weaponModel->local = RE::NiTransform();
+    return true;
+}
 std::unique_ptr<ThrownWeapon> ThrowableRelicWeapon::CreateThrownWeapon()
 {
     return std::make_unique<ThrownWeapon>(*this);
@@ -153,6 +169,8 @@ bool ThrowableRelicWeapon::Throw(Thrower* a_thrower, const RotationType a_rotati
         return false;
     }
 
+    if (lastThrownWeapon && !lastThrownWeapon->projectile)
+        lastThrownWeapon->ResetProjectile();
     lastThrownWeapon = runtimePtr;
     PostThrow(*runtimePtr);
     runtimePtr->currentGravity.store(runtimePtr->gravity, std::memory_order_release);
@@ -194,6 +212,31 @@ ThrownWeapon* ThrowableRelicWeapon::GetThrownWeapon(RE::Projectile* a_projectile
     const auto it = thrownWeapons.find(a_projectile);
     return it != thrownWeapons.end() ? it->second.get() : nullptr;
 }
+bool ThrowableRelicWeapon::RestoreLastThrownWeapon()
+{
+    if (lastThrownWeapon)
+        return true;
+
+    if (auto it = thrownWeapons.find(nullptr); it != thrownWeapons.end()) {
+        if (it->second) {
+            lastThrownWeapon = it->second.get();
+            return true;
+        }
+        thrownWeapons.erase(it);
+    }
+
+    auto runtime = CreateThrownWeapon();
+    if (!runtime)
+        return false;
+
+    runtime->SetThrowState(ThrowState::kCanArrive);
+    auto runtimePtr = runtime.get();
+    if (!thrownWeapons.emplace(nullptr, std::move(runtime)).second)
+        return false;
+
+    lastThrownWeapon = runtimePtr;
+    return true;
+}
 Thrower* ThrowableRelicWeapon::GetThrower() const noexcept
 {
     return lastThrownWeapon ? lastThrownWeapon->GetThrower() : nullptr;
@@ -210,6 +253,10 @@ bool ThrowableRelicWeapon::HasActiveThrownWeapon() const noexcept
             return true;
     }
     return false;
+}
+bool ThrowableRelicWeapon::HasStuckedThrownWeapon() const noexcept
+{
+    return lastThrownWeapon && !lastThrownWeapon->isAuxiliary && lastThrownWeapon->projState == ThrownWeapon::ProjectileState::kStucked;
 }
 bool ThrowableRelicWeapon::OnHit(ThrownWeapon&, RE::ArrowProjectile*, RE::hkpAllCdPointCollector*)
 {
@@ -278,8 +325,9 @@ void ThrowableRelicWeapon::UnhookProjectile(RE::Projectile* a_projectile)
 void ThrowableRelicWeapon::UnhookProjectiles()
 {
     for (auto& [projectile, runtime] : thrownWeapons) {
+        if (!projectile || !runtime) continue;
         auto ctx = ProjectileInstanceHook::From(projectile);
-        if (ctx && runtime && ctx->userData == runtime.get())
+        if (ctx && ctx->userData == runtime.get())
             ProjectileInstanceHook::Destroy(ctx);
     }
 }
@@ -448,6 +496,9 @@ void ThrowableRelicWeapon::OnEquip(BaseActor* a_actor)
 {
     RelicWeapon::OnEquip(a_actor);
     if (a_actor && a_actor->IsValid()) {
+        auto actor = a_actor->GetActor();
+        if (actor && actor->GetEquippedObject(false) == weap)
+            static_cast<void>(CacheWeaponModel(a_actor->GetWeaponBone()));
         for (auto& [projectile, runtime] : thrownWeapons) {
             if (!runtime) continue;
             if (runtime->GetThrowState() != ThrowState::kArrived) {

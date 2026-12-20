@@ -36,6 +36,9 @@ public:
     static inline uint32_t TrailColorIndexLeviathan = 1u;
     static inline uint32_t TrailColorIndexMjolnir   = 2u;
     static inline uint32_t TrailColorIndexDraupnir  = 5u;
+    static inline RE::NiColorA TrailColorLeviathan{ 0.6f, 0.9f, 1.f, 1.f };
+    static inline RE::NiColorA TrailColorMjolnir{ 0.35f, 0.75f, 1.f, 1.f };
+    static inline RE::NiColorA TrailColorDraupnir{ 1.f, 0.843f, 0.f, 1.f };
     static inline std::string TrailModelPathDef     = "effects/WeaponTrails/AttackTrail.nif";
     static inline std::string TrailModelPathMagic   = "effects/WeaponTrails/AttackTrailMagic.nif";
     static inline std::string TrailModelPathFrost   = "effects/WeaponTrails/AttackTrailMagic_Frost.nif";

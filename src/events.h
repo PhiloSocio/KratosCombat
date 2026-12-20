@@ -31,6 +31,7 @@ public:
     static InputEventTracker* GetSingleton() {static InputEventTracker singleton; return &singleton;}
 
     static bool Register();
+    static std::uint32_t GetOffsettedKeyCode(std::uint32_t a_keyCode, RE::INPUT_DEVICE a_inputDevice);
 
     virtual EventChecker ProcessEvent(RE::InputEvent* const* a_event, RE::BSTEventSource<RE::InputEvent*>* a_eventSource) override;
 private:
@@ -42,7 +43,6 @@ private:
         kGamepadOffset = 266,
     };
     static std::uint32_t GetGamepadIndex(RE::BSWin32GamepadDevice::Key a_key);
-    std::uint32_t GetOffsettedKeyCode(std::uint32_t a_keyCode, RE::INPUT_DEVICE a_inputDevice) const;
 
     InputEventTracker() = default;
     InputEventTracker(const InputEventTracker&) = delete;
@@ -60,13 +60,25 @@ public:
 
     virtual EventChecker ProcessEvent(const RE::MenuOpenCloseEvent* a_event, RE::BSTEventSource<RE::MenuOpenCloseEvent>* a_eventSource) override;
 };
-inline bool RegisterEvents() 
+class ContainerChangedTracker : public RE::BSTEventSink<RE::TESContainerChangedEvent>
+{
+public:
+    static ContainerChangedTracker* GetSingleton() {static ContainerChangedTracker singleton; return &singleton;}
+
+    static bool Register();
+
+    virtual EventChecker ProcessEvent(const RE::TESContainerChangedEvent* a_event, RE::BSTEventSource<RE::TESContainerChangedEvent>* a_eventSource) override;
+};
+inline bool RegisterEvents()
 {
     return !(
+#ifndef KRATOS_COMBAT_3
         !AnimationEventTracker::Register() ||
+#endif
     //    !AnimObjectAnimationEventTracker::Register() ||
         !MagicEffectApplyTracker::Register() ||
         !MenuOpenCloseTracker::Register() ||
+        !ContainerChangedTracker::Register() ||
         !InputEventTracker::Register()
     );
 }

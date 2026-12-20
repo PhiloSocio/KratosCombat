@@ -4,7 +4,6 @@
 #ifdef KRATOS_COMBAT_3
     #include "Assets.h"
     #include "RelicManager.h"
-    #include "Actors/Capabilities/Thrower.h"
 #else
     #include "MainKratosCombat.h"
     using RageType = Kratos::Rage;
@@ -14,7 +13,6 @@
 
 using namespace Util;
 
-#pragma region AnimationEvents
 bool AnimationEventTracker::Register()
 {
     const auto pc = PlayerCharacter::GetSingleton();
@@ -49,228 +47,9 @@ bool AnimationEventTracker::Register()
 }
 
 #ifdef KRATOS_COMBAT_3
-EventChecker AnimationEventTracker::ProcessEvent(const BSAnimationGraphEvent* a_event, BSTEventSource<BSAnimationGraphEvent>* a_eventSource)
+EventChecker AnimationEventTracker::ProcessEvent(const BSAnimationGraphEvent*, BSTEventSource<BSAnimationGraphEvent>*)
 {
-    if (a_event) {
-
-        auto manager = RelicManager::GetSingleton();
-        auto player = manager ? manager->GetPlayer() : nullptr;
-        if (!player) {spdlog::warn("kratos player does not exists!"); return EventChecker::kContinue;}
-
-        std::string eventTag = a_event->tag.data();
-        switch (hash(eventTag.data(), eventTag.size())) {
-        // Start phase
-        case "SkipNextEquipAnimation"_h:
-            player->SetSkipEquipAnim(true);
-            break;
-//        case "BeginWeaponDraw"_h:
-//            if (WeaponIdentify::isLeviathanAxe && Kratos::GetSingleton()->IsCanCallAxe()) {
-//                if ((uint_fast8_t)LeviathanAxe::GetSingleton()->GetThrowState() > 1U && (uint_fast8_t)LeviathanAxe::GetSingleton()->GetThrowState() < 5U) LeviathanAxe::GetSingleton()->Call();
-//            }
-//            else if (WeaponIdentify::isMjolnir && Kratos::GetSingleton()->IsCanCallMjolnir()) {
-//                if ((uint_fast8_t)Mjolnir::GetSingleton()->GetThrowState() > 1U && (uint_fast8_t)Mjolnir::GetSingleton()->GetThrowState() < 5U) Mjolnir::GetSingleton()->Call();
-//            }
-//            break;
-        case "CallWeapon"_h:
-            player->CallWeapon();
-            break;
-        case "CatchLevi"_h:
-            break;
-        case "ThrowAttackStart"_h:
-            if (auto rHandRelic = player->GetRightHandRelic())
-                rHandRelic->ResetCharge(rHandRelic->enchMag, rHandRelic->defaultEnchMag);
-            break;
-        case "ThrowWeapon"_h:
-            player->ThrowWeapon(RotationType::kNone, ThrowType::kNormalThrow);
-            break;
-        case "ThrowWeaponL"_h:
-            player->ThrowWeapon(RotationType::kSpinLateral, ThrowType::kNormalThrow);
-            break;
-        case "ThrowWeaponV"_h:
-            player->ThrowWeapon(RotationType::kSpinVertical, ThrowType::kPowerThrow);
-            break;
-        case "ThrowWeaponH"_h:
-            player->ThrowWeapon(RotationType::kSpinLateral, ThrowType::kHomingThrow);
-            break;
-        case "LeviChargeStart"_h:
-            player->StartWeaponCharging();
-            break;
-        case "LeviChargeEnd"_h:
-            player->StopWeaponCharging();
-            break;
-        case "MjolnirChargeStart"_h:
-            if (auto assets = Assets::GetSingleton(); assets && player->GetActor()) {
-                auto rHandBone = player->GetRHandBone();
-                if (auto handEffect = assets->VFXeffects.handShock; handEffect && rHandBone)
-                    player->GetActor()->ApplyArtObject(handEffect, 1.f, nullptr, false, false, rHandBone, false);
-                if (auto soundEffect = assets->soundEffects.chargeLevi; soundEffect && rHandBone)
-                    ObjectUtil::Sound::PlaySound(soundEffect, rHandBone, 5.f);
-            }
-            break;
-        case "MjolnirCharge1"_h:
-            player->ChargeWeapon(1u);
-            break;
-        case "MjolnirCharge2"_h:
-            player->ChargeWeapon(2u);
-            break;
-        case "MjolnirCharge3"_h:
-            player->ChargeWeapon(3u);
-            break;
-//        case "MjolnirChargeEnd"_h:
-        //    player->ChargeEnd();
-    //        if (auto manager = Kratos::GetSingleton(); manager && manager->IsCanCharge(PlayerCharacter::GetSingleton(), RelicType::kMjolnir))
-    //            if (auto mjolnir = Mjolnir::GetSingleton())
-    //                mjolnir->Charge(Config::ChargeHitCount, Config::ChargeMagnitude, 3u, -1);
-    //        break;
-        case "ThrowSpear"_h:
-            player->ThrowWeapon(RotationType::kNone, ThrowType::kNormalThrow);
-            break;
-        case "DraupnirsCallStage1"_h:
-            player->ChargeWeapon(1u);
-            break;
-        case "DraupnirsCallStage2"_h:
-            player->ChargeWeapon(2u);
-            break;
-        case "DraupnirsCall"_h:
-            player->ChargeWeapon(3u);
-#ifdef TRIDENT
-            else if (WeaponIdentify::isTrident || !Trident::GetSingleton()->isTridentThrowable) Trident::GetSingleton()->Call(10, 100);
-#endif
-            break;
-        //  rage
-        case "RageFuryTriggerStart"_h:
-            player->SetRageType(RageType::kFury);
-            player->StartRage();
-            break;
-        case "RageFuryTriggerEnd"_h:
-            break;
-        case "RageValorStart"_h:
-            player->SetRageType(RageType::kValor);
-            player->StartRage();
-            break;
-        case "RageValorEnd"_h:
-            player->EndRage(true);
-            break;
-        case "RageFinish"_h:
-            player->EndRage(true, false);
-            break;
-        case "weaponDraw"_h:
-        //    player->WeaponDrawEvent();
-            break;
-        case "weaponSwing"_h:
-            if (player->IsInRage())
-                player->RestoreRage(360.f, true);
-            break;
-    //    case "CastOKStart"_h:
-        case "MCO_AttackInitiate"_h:
-        case "MCO_PowerAttackInitiate"_h:
-        case "MCO_SprintAttackInitiate"_h:
-        case "MCO_SprintPowerAttackInitiate"_h:
-        case "Bfco_AttackStartFX"_h:
-            if (player->IsInRage())
-                player->RestoreRageDirect(-(Config::RageDamageRate->value * 0.25f), false);
-            if (auto rHandRelic = player->GetRightHandRelic())
-                rHandRelic->ResetCharge(rHandRelic->enchMag, rHandRelic->defaultEnchMag);
-            break;
-        case "AttackWinStart"_h:
-        case "MCO_WinOpen"_h:
-        case "MCO_PowerWinOpen"_h:
-        case "BFCO_NextWinStart"_h:
-        case "BFCO_NextPowerWinStart"_h:
-        case "Collision_AttackEnd"_h:
-            if (player->IsInRage())
-                player->RestoreRageDirect(-(Config::RageDamageRate->value * 0.25f), false);
-            if (auto rHandRelic = player->GetRightHandRelic())
-                rHandRelic->ResetCharge(rHandRelic->enchMag, rHandRelic->defaultEnchMag, true);
-            break;
-        case "InsertDraupnir"_h:
-            player->ThrowWeapon(RotationType::kNone, ThrowType::kMelee);
-            break;
-        case "RainOfSpear"_h:
-            player->ThrowWeapon(RotationType::kNone, ThrowType::kArtilleryThrow);
-            break;
-        case "chainOpenR"_h:
-    //        if (auto BoC = BladeOfChaos::GetSingleton()) {
-    //            BoC->HideChains(false);
-    //        }
-            break;
-        case "chainOpenL"_h:
-    //        if (auto BoC = BladeOfChaos::GetSingleton()) {
-    //            BoC->HideChains(false);
-    //        }
-            break;
-        case "FlameWhiplashStart"_h:
-        //    player->ChargeWeaponStart();
-    //        if (auto BoC = BladeOfChaos::GetSingleton()) {
-    //        //    if (!BoC->IsScorching()) RE::PlayerCharacter::GetSingleton()->AsActorValueOwner()->RestoreActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, RE::ActorValue::kSpeedMult, 0.8f);
-    //            BoC->SetIsScorching();
-    //            BoC->SetScorchingSpeed(0.5f);
-    //        }
-            break;
-        case "FlameWhiplashLoop"_h:
-    //        if (auto BoC = BladeOfChaos::GetSingleton()) {
-    //            if (BoC->IsQueueEnd()) {
-    //                RE::PlayerCharacter::GetSingleton()->NotifyAnimationGraph("chainCloseR");
-    //                RE::PlayerCharacter::GetSingleton()->NotifyAnimationGraph("IdleStop");
-    //            }
-    //        }
-            break;
-        case "FlameWhiplashEnd"_h:
-    //        if (auto BoC = BladeOfChaos::GetSingleton()) {
-    //        //    if (!BoC->IsScorching()) RE::PlayerCharacter::GetSingleton()->AsActorValueOwner()->RestoreActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, RE::ActorValue::kSpeedMult, -0.8f);
-    //            BoC->SetIsScorching(false);
-    //        }
-            break;
-//        case "BFCO_DIY_recovery"_h:
-//        case "MCO_Recovery"_h:
-        case "MCO_AttackStateExit"_h:
-        case "tailCombatState"_h:
-        case "tailCombatIdle"_h:
-        case "attackStop"_h:
-        case "IdleStop"_h:
-        case "CastOKStop"_h:
-            if (player->IsInRage())
-                player->RestoreRageDirect(-(Config::RageDamageRate->value * 0.25f), false);
-            if (Config::IsAdvancedThrowingInstalled) {
-                player->StopChargingThrow();
-            }
-        //    player->OnCombatReadyStateStart();
-#ifdef EXPERIMENTAL_SHIELD
-            //  animated shield
-            ObjectUtil::Actor::SendAnimationEvent(PlayerCharacter::GetSingleton(), "shieldClose");
-#endif
-            break;
-//            if (auto BoC = BladeOfChaos::GetSingleton()) {
-//                BoC->HideChains(true);
-//            }
-        case "throwAttackReady"_h:
-        case "throwPowerAttackReady"_h:
-            if (Config::IsAdvancedThrowingInstalled) {
-                if (auto thrower = player->GetRightHandRelic() ? player->GetCapabilityAs<Thrower>() : nullptr; thrower && thrower->IsThrowing()) {
-                    bool isChargingThrow = false;
-                    if (auto anArchos = player->GetActor(); anArchos) {
-                        anArchos->GetGraphVariableBool("bIsPressingAttackButton", isChargingThrow);
-                        if (!isChargingThrow) anArchos->GetGraphVariableBool("bIsPressingPowerAttackButton", isChargingThrow);
-                    }
-                    if (isChargingThrow) player->StartChargingThrow();
-                }
-            }
-            break;
-        case "throwAttackEndStart"_h:
-        case "throwPowerAttackEndStart"_h:
-            if (Config::IsAdvancedThrowingInstalled) {
-                player->StopChargingThrow();
-            }
-            break;
-        case "FootLeft"_h:
-        case "FootRight"_h:
-        case "PickNewIdle"_h:
-            if (player->IsInRage())
-                player->RestoreRageDirect(-(Config::RageDamageRate->value * 0.25f), false);
-            break;
-        }
-    }
-        return EventChecker::kContinue;
+    return EventChecker::kContinue;
 }
 #else
 EventChecker AnimationEventTracker::ProcessEvent(const BSAnimationGraphEvent* a_event, BSTEventSource<BSAnimationGraphEvent>* a_eventSource)
@@ -701,7 +480,7 @@ EventChecker AnimObjectAnimationEventTracker::ProcessEvent(const BSAnimationGrap
         return EventChecker::kContinue;
 }
 #endif
-#pragma endregion
+
 bool MagicEffectApplyTracker::Register()
 {
     auto sourceHolder = RE::ScriptEventSourceHolder::GetSingleton(); 
@@ -874,7 +653,7 @@ std::uint32_t InputEventTracker::GetGamepadIndex(RE::BSWin32GamepadDevice::Key a
         break;
     } return index != kInvalid ? index + kGamepadOffset : kInvalid;
 }
-std::uint32_t InputEventTracker::GetOffsettedKeyCode(std::uint32_t a_keyCode, RE::INPUT_DEVICE a_inputDevice) const
+std::uint32_t InputEventTracker::GetOffsettedKeyCode(std::uint32_t a_keyCode, RE::INPUT_DEVICE a_inputDevice)
 {
     switch (a_inputDevice) {
     case RE::INPUT_DEVICE::kKeyboard:
@@ -971,4 +750,52 @@ EventChecker MenuOpenCloseTracker::ProcessEvent(const RE::MenuOpenCloseEvent* a_
         }
 #endif
     } return EventChecker::kContinue;
+}
+
+bool ContainerChangedTracker::Register()
+{
+    auto sourceHolder = RE::ScriptEventSourceHolder::GetSingleton();
+    if (sourceHolder) {
+        sourceHolder->AddEventSink(ContainerChangedTracker::GetSingleton());
+        spdlog::info("container changed event sink registered!");
+        return true;
+    } else spdlog::warn("container changed event sink not registered!");
+    return false;
+}
+EventChecker ContainerChangedTracker::ProcessEvent(const RE::TESContainerChangedEvent* a_event, RE::BSTEventSource<RE::TESContainerChangedEvent>* a_eventSource)
+{
+#ifdef KRATOS_COMBAT_3
+    if (a_event && a_event->baseObj != 0x0) {
+        auto baseForm = RE::TESForm::LookupByID(a_event->baseObj);
+        auto weapon = baseForm ? baseForm->As<RE::TESObjectWEAP>() : nullptr;
+        if (weapon) {
+            auto eventReference = a_event->reference.get().get();
+            auto oldForm = RE::TESForm::LookupByID(a_event->oldContainer);
+            auto oldActor = oldForm ? oldForm->As<RE::Actor>() : nullptr;
+            const auto isWeaponReference = [weapon](RE::TESObjectREFR* a_reference) {
+                auto referenceObject = a_reference ? a_reference->GetObjectReference() : nullptr;
+                return referenceObject && referenceObject->formID == weapon->formID;
+            };
+            if (oldActor) {
+                auto droppedReference = eventReference;
+                if (!droppedReference || droppedReference == oldActor || !isWeaponReference(droppedReference)) {
+                    auto newForm = RE::TESForm::LookupByID(a_event->newContainer);
+                    auto newReference = newForm ? newForm->As<RE::TESObjectREFR>() : nullptr;
+                    if (newReference && newReference != oldActor && isWeaponReference(newReference))
+                        droppedReference = newReference;
+                }
+                if (droppedReference && droppedReference != oldActor && isWeaponReference(droppedReference))
+                    RelicManager::GetSingleton()->OnDrop(oldActor, weapon, droppedReference, oldActor->IsPlayerRef());
+            }
+
+            if (a_event->oldContainer == 0x0 && a_event->newContainer != 0x0) {
+                auto newForm = RE::TESForm::LookupByID(a_event->newContainer);
+                auto newActor = newForm ? newForm->As<RE::Actor>() : nullptr;
+                if (newActor)
+                    RelicManager::GetSingleton()->OnWorldPickup(newActor, weapon);
+            }
+        }
+    }
+#endif
+    return EventChecker::kContinue;
 }

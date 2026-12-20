@@ -65,7 +65,10 @@ void SmartRelicWeapon::SetState(ThrownSmartWeapon& a_weapon, RelicWeaponState::T
 
 bool SmartRelicWeapon::Call(Caller* a_caller, const bool a_justDestroy, std::optional<float> a_delay)
 {
-    const auto runtime = GetLastThrownSmartWeapon();
+    auto runtime = GetLastThrownSmartWeapon();
+    if (!runtime && (a_justDestroy || !RestoreLastThrownWeapon()))
+        return false;
+    runtime = GetLastThrownSmartWeapon();
     return runtime && runtime->Call(a_caller, a_justDestroy, a_delay);
 }
 void SmartRelicWeapon::Catch(const bool a_justDestroy)

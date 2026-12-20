@@ -84,7 +84,7 @@ void LeviathanAxe::PostThrow(ThrownWeapon& a_weapon)
     a_weapon.gravity = std::max(a_weapon.gravity, 0.5f);
 
     a_weapon.isLastThrowCharged = a_weapon.ench != nullptr;
-    a_weapon.trailData.trailOverride.baseColorOverride = a_weapon.trailData.GetColorByIndex(Config::TrailColorIndexLeviathan);
+    a_weapon.trailData.trailOverride.baseColorOverride = Config::TrailColorLeviathan;
     throwerActor->SetGraphVariableBool("bLeviInCatchRange", false);
     a_weapon.SetThrowState(ThrowState::kThrown);
     auto weapon = a_weapon.As<ThrownSmartWeapon>();

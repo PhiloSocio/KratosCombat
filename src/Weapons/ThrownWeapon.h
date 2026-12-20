@@ -108,6 +108,7 @@ public:
     void SetThrowState(ThrowState a_state) noexcept { throwState = a_state; }
 
     bool InitiateTransform() noexcept;
+    bool PrepareWeaponModel(RE::NiAVObject* a_sourceModel = nullptr) noexcept;
     void InitiateModel() noexcept;
     bool InitiateTrail() noexcept;
     void UpdateRotation(float a_delta, float a_livingTime, RE::NiPoint3& a_angles) noexcept;
@@ -130,7 +131,6 @@ public:
     RE::Projectile* projectile = nullptr;
     RE::NiPointer<RE::BSFadeNode> projectileModel;
     RE::NiPointer<RE::NiNode> weaponParentNode;
-    RE::NiPointer<RE::NiNode> weaponModelCopy;
     RE::NiPointer<RE::NiNode> weaponModelSterilizedCopy;
     RE::NiPointer<RE::NiNode> replacedProjectileModel;
 
@@ -183,6 +183,9 @@ protected:
     bool _transformInitiated = false;
     bool _collisionInitiated = false;
     bool _modelInitiated = false;
+    bool _modelInitWarned = false;
+    bool _projectile3DWarned = false;
+    float _projectile3DLoadRetry = 0.f;
     bool _trailInitiated = false;
     bool _rotationBlended = false;
     bool _hitTransformApplied = false;

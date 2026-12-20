@@ -1480,7 +1480,7 @@ void LeviathanAxe::Catch(const bool a_justDestroy, RE::Actor* a_actor)
         trailRemoveUpdate.RegisterForUpdate(*g_deltaTime * 2.f, false);
 
         isAxeCalled = false;
-        std::jthread delayedCast([=]() {
+        std::thread delayedCast([=]() {
             std::this_thread::sleep_for(std::chrono::milliseconds(800));
             if (GetThrowState() == tState::kThrowable) kratos->SetIsCanCallAxe(a_actor, false);
         });
@@ -1499,7 +1499,7 @@ void LeviathanAxe::AddProjectileTrail(const float a_delta)
             const auto meshOverride = isCharged ? Config::TrailModelPathFrost : Config::TrailModelPathDef;
             float length = bone->worldBound.radius;
             ObjectUtil::Capsule capsule;
-            ObjectUtil::Node::GetCapsuleParams(bone->AsNode(), capsule);
+            static_cast<void>(ObjectUtil::Node::GetCapsuleParams(bone->AsNode(), capsule));
             float capsuleLength = capsule.a.GetDistance(capsule.b);
             length = length > capsuleLength ? length : capsuleLength;
             float scale = fmax(length, capsule.radius) * 0.01f;
@@ -1852,7 +1852,6 @@ void LeviathanAxe::ArrivingWeapon::UpdateRotation()
         //    );
         }
         const float angleZ = livingTime * rotationSpeed;
-        NormalAbsoluteAngle(angleZ);
         arrivalSpin = (int)(std::floor(1 + (livingTime + remainingTimeToArrive) * rotationSpeed / TWO_PI)) * TWO_PI;
         const float blendZ = std::lerp(angleZ, arrivalSpin, tReal);
         const auto& startRotationC = startRotation;
@@ -2498,7 +2497,7 @@ void Draupnir::Update(const float a_delta)
                 const auto meshOverride = Config::TrailModelPathDef;
                 float length = bone->worldBound.radius;
                 ObjectUtil::Capsule capsule;
-                ObjectUtil::Node::GetCapsuleParams(bone->AsNode(), capsule);
+                static_cast<void>(ObjectUtil::Node::GetCapsuleParams(bone->AsNode(), capsule));
                 float capsuleLength = capsule.a.GetDistance(capsule.b);
                 length = length > capsuleLength ? length : capsuleLength;
                 float scale = fmax(length, capsule.radius) * 0.01f;
@@ -3245,7 +3244,7 @@ void Mjolnir::Catch(const bool a_justDestroy, RE::Actor* a_actor)
         trailRemoveUpdate.RegisterForUpdate(*g_deltaTime * 2.f, false);
 
         isMjolnirCalled = false;
-        std::jthread delayedCast([=]() {
+        std::thread delayedCast([=]() {
             std::this_thread::sleep_for(std::chrono::milliseconds(800));
             if (GetThrowState() == tStateM::kThrowable) kratos->SetIsCanCallMjolnir(a_actor, false);
         });
@@ -3264,7 +3263,7 @@ void Mjolnir::AddProjectileTrail(const float a_delta)
             const auto meshOverride = isCharged ? Config::TrailModelPathShock : Config::TrailModelPathDef;
             float length = bone->worldBound.radius;
             ObjectUtil::Capsule capsule;
-            ObjectUtil::Node::GetCapsuleParams(bone->AsNode(), capsule);
+            static_cast<void>(ObjectUtil::Node::GetCapsuleParams(bone->AsNode(), capsule));
             float capsuleLength = capsule.a.GetDistance(capsule.b);
             length = length > capsuleLength ? length : capsuleLength;
             float scale = fmax(length, capsule.radius) * 0.01f;
@@ -3556,7 +3555,6 @@ void Mjolnir::ArrivingWeapon::UpdateRotation()
             targetLocalRotation = WeaponIdentify::WeaponBone->world.rotate;
         }
         const float angleZ = livingTime * rotationSpeed;
-        NormalAbsoluteAngle(angleZ);
         arrivalSpin = (int)(std::floor(1 + (livingTime + remainingTimeToArrive) * rotationSpeed / TWO_PI)) * TWO_PI;
         const float blendZ = std::lerp(angleZ, arrivalSpin, tReal);
         const auto& startRotationC = startRotation;

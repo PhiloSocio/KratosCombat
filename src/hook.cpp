@@ -900,12 +900,48 @@ void NPCHook::AddObjectToContainer(RE::Actor* a_this, RE::TESBoundObject* a_obje
 #ifdef KRATOS_COMBAT_3
     std::optional<RelicManager::RelicIdentity> pickedIdentity = std::nullopt;
     if (a_extraList && a_object && a_object->IsWeapon())
-        pickedIdentity = RelicManager::GetSingleton()->GetRelicIdentity(a_this, a_object, a_extraList);
+        pickedIdentity = RelicManager::GetSingleton()->GetRelicIdentityFromExtraList(a_object, a_extraList);
 #endif
     _AddObjectToContainer(a_this, a_object, a_extraList, a_count, a_fromRefr);
 #ifdef KRATOS_COMBAT_3
     RelicManager::GetSingleton()->OnPickUp(a_this, a_object, a_count, a_fromRefr, pickedIdentity);
 #endif
+}
+
+RE::ObjectRefHandle NPCHook::DropObjectActor(RE::Actor* a_this, const RE::TESBoundObject* a_object, RE::ExtraDataList* a_extraList, std::int32_t a_count, const RE::NiPoint3* a_dropLoc, const RE::NiPoint3* a_rotate)
+{
+    const auto handle = _DropObjectActor(a_this, a_object, a_extraList, a_count, a_dropLoc, a_rotate);
+#ifdef KRATOS_COMBAT_3
+    if (a_this && a_object && a_object->IsWeapon()) {
+        auto droppedReference = handle.get().get();
+        RelicManager::GetSingleton()->OnDrop(a_this, a_object, droppedReference, false);
+    }
+#endif
+    return handle;
+}
+RE::ObjectRefHandle NPCHook::DropObject(RE::Actor* a_this, const RE::TESBoundObject* a_object, RE::ExtraDataList* a_extraList, std::int32_t a_count, const RE::NiPoint3* a_dropLoc, const RE::NiPoint3* a_rotate)
+{
+    const auto handle = _DropObject(a_this, a_object, a_extraList, a_count, a_dropLoc, a_rotate);
+#ifdef KRATOS_COMBAT_3
+    if (a_this && a_object && a_object->IsWeapon()) {
+        auto droppedReference = handle.get().get();
+        RelicManager::GetSingleton()->OnDrop(a_this, a_object, droppedReference, false);
+    }
+#endif
+    return handle;
+}
+
+RE::ObjectRefHandle PlayerHook::DropObject(RE::PlayerCharacter* a_this, const RE::TESBoundObject* a_object, RE::ExtraDataList* a_extraList, std::int32_t a_count, const RE::NiPoint3* a_dropLoc, const RE::NiPoint3* a_rotate)
+{
+    const auto handle = _DropObject(a_this, a_object, a_extraList, a_count, a_dropLoc, a_rotate);
+#ifdef KRATOS_COMBAT_3
+    //    the engine tears the dropped stack's extra lists down from the container before this vtable runs, so the dropper's inventory must not be read here
+    if (a_this && a_object && a_object->IsWeapon()) {
+        auto droppedReference = handle.get().get();
+        RelicManager::GetSingleton()->OnDrop(a_this, a_object, droppedReference, true);
+    }
+#endif
+    return handle;
 }
 
 void ActorEquipManagerHook::EquipObject(
@@ -928,7 +964,7 @@ void ActorEquipManagerHook::EquipObject(
 //        a_object ? a_object->GetFormID() : 0
 //    );
 
-    RelicManager::GetSingleton()->OnEquip(a_actor, a_object, a_extraData);
+    RelicManager::GetSingleton()->OnEquip(a_actor, a_object);
 #endif
 
 }
@@ -979,26 +1015,21 @@ void NPCHook::Update(RE::Actor* a_this, const float a_delta)
 
     _Update(a_this, a_delta);
 }
-EventChecker PlayerHook::ProcessEventPC(RE::BSTEventSink<RE::BSAnimationGraphEvent>* a_sink, RE::BSAnimationGraphEvent* a_event, RE::BSTEventSource<RE::BSAnimationGraphEvent>* a_dispatcher)
-{
-    ModEvent(a_event, a_dispatcher);
-    return _ProcessEventPC(a_sink, a_event, a_dispatcher);
-}
 
-bool PlayerHook::ModEvent(RE::BSAnimationGraphEvent* a_event, RE::BSTEventSource<RE::BSAnimationGraphEvent>* a_dispatcher)
+
+EventChecker PlayerHook::PlayerProcessEvent(BSTEventSink<BSAnimationGraphEvent>* a_this, const BSAnimationGraphEvent* a_event, BSTEventSource<BSAnimationGraphEvent>* a_source)
 {
-    bool ret = false;
-    if (a_event && a_dispatcher) {
-        std::string eventTag = a_event->tag.data();
-        switch (hash(eventTag.data(), eventTag.size())) {
-        case "InterruptCast"_h:
-            spdlog::warn("InterruptCast!!");
-            break;
-        case "CatchLevi"_h:
-            spdlog::warn("CatchLevi!!");
-            break;
-        }
-    } return ret;
+#ifdef KRATOS_COMBAT_3
+    RelicManager::GetSingleton()->OnProcessEvent(a_event);
+#endif
+    return _PlayerProcessEvent(a_this, a_event, a_source);
+}
+EventChecker NPCHook::CharacterProcessEvent(BSTEventSink<BSAnimationGraphEvent>* a_this, const BSAnimationGraphEvent* a_event, BSTEventSource<BSAnimationGraphEvent>* a_source)
+{
+#ifdef KRATOS_COMBAT_3
+    RelicManager::GetSingleton()->OnProcessEvent(a_event);
+#endif
+    return _CharacterProcessEvent(a_this, a_event, a_source);
 }
 
 bool AttackHook::ProcessButton(RE::AttackBlockHandler* a_handler, RE::ButtonEvent* a_event, RE::PlayerControlsData* a_data)
@@ -1017,7 +1048,7 @@ bool AttackHook::ProcessButton(RE::AttackBlockHandler* a_handler, RE::ButtonEven
                 auto Levi = LeviathanAxe::GetSingleton();
                 Levi->Call(true);
             //    WeaponIdentify::skipEquipAnim = true;
-            //    std::jthread skipEquipAnimThred([=](){
+            //    std::thread skipEquipAnimThred([=](){
             //        std::this_thread::sleep_for(std::chrono::milliseconds(300));
             //        WeaponIdentify::skipEquipAnim = false;
             //    });

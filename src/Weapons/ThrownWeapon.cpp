@@ -7,6 +7,7 @@
 
 using namespace MathUtil;
 using namespace GameSettingUtil;
+using namespace ObjectUtil::Node;
 
 ThrownWeapon::ThrownWeapon(ThrowableRelicWeapon& a_weapon)
     : weapon(a_weapon),
@@ -71,17 +72,20 @@ RE::Actor* ThrownWeapon::GetThrowerActor() const
 }
 RE::NiTransform ThrownWeapon::GetWorldTransform()
 {
+    if (currentReference) {
+        if (auto droppedModel = currentReference->GetCurrent3D()) {
+            transformW = ObjectUtil::Node::GetHavokBHKRigidBodyWorldTransform(droppedModel, true);
+            if (transformW == RE::NiTransform()) {
+                transformW = droppedModel->world;
+                transformW.translate /= 70.f;
+            }
+            return transformW;
+        }
+    }
     if (replacedProjectileModel) {
         transformW = ObjectUtil::Node::GetHavokBHKRigidBodyWorldTransform(replacedProjectileModel.get(), true);
         if (transformW == RE::NiTransform()) {
             transformW = replacedProjectileModel->world;
-            transformW.translate /= 70.f;
-        }
-        return transformW;
-    } else if (auto droppedModel = currentReference ? currentReference->GetCurrent3D() : nullptr) {
-        transformW = ObjectUtil::Node::GetHavokBHKRigidBodyWorldTransform(droppedModel, true);
-        if (transformW == RE::NiTransform()) {
-            transformW = droppedModel->world;
             transformW.translate /= 70.f;
         }
         return transformW;
@@ -119,49 +123,96 @@ bool ThrownWeapon::InitiateTransform() noexcept
         }
     } return _transformInitiated;
 }
+bool ThrownWeapon::PrepareWeaponModel(RE::NiAVObject* a_sourceModel) noexcept
+{
+    if (!a_sourceModel)
+        a_sourceModel = weapon.GetCachedWeaponModel().get();
+    if (!a_sourceModel)
+        return false;
+
+    auto copyWeaponModel = a_sourceModel->Clone();
+    auto copyWeaponModelNode = copyWeaponModel ? copyWeaponModel->AsNode() : nullptr;
+    if (!copyWeaponModelNode) {
+        weaponModelSterilizedCopy.reset();
+        return false;
+    }
+
+    weaponModelSterilizedCopy.reset(copyWeaponModelNode);
+    weaponModelSterilizedCopy->local = RE::NiTransform();
+
+    _modelInitiated = false;
+    _modelInitWarned = false;
+    return true;
+}
 void ThrownWeapon::InitiateModel() noexcept
 {
-    if (!_modelInitiated) {
-        if (projectileModel && projectile && projectile->Get3D() && weaponModelCopy && projectileModel.get() == projectile->Get3D()) {
-            auto weaponParentBone = projectileModel->GetChildren()[0];//->GetObjectByName(projectileAttachNodeName);
-            weaponParentNode.reset(weaponParentBone ? weaponParentBone->AsNode() : nullptr);
+    if (_modelInitiated)
+        return;
 
-            replacedProjectileModel = std::move(weaponModelSterilizedCopy);
-
-            if (weaponParentNode && replacedProjectileModel) {
-                if (replacedProjectileModel->parent) {
-                    replacedProjectileModel->parent->DetachChild(replacedProjectileModel.get());
-                    replacedProjectileModel->parent = nullptr;
-                }
-
-                RE::NiUpdateData updateData;
-                updateData.flags.set(RE::NiUpdateData::Flag::kNone);
-                updateData.time = 0.f;
-                replacedProjectileModel->Update(updateData);
-
-                replacedProjectileModel->local = RE::NiTransform();
-                weaponParentNode->local = RE::NiTransform();
-                weaponParentNode->AttachChild(replacedProjectileModel.get(), false);
-                ObjectUtil::Node::ReplaceRigidBody(projectileModel.get(), ObjectUtil::Node::GetRigidBody(replacedProjectileModel.get()));
-            //    ObjectUtil::Node::ReplaceCollisionObject(weaponParentNode, replacedProjectileModel->collisionObject);
-
-            //    ObjectUtil::Node::RemoveCollisionObject(weaponParentNode);
-
-            //    projectileModel->collisionObject = replacedProjectileModel->collisionObject;
-            //    spdlog::debug("projectileModel: {}, child1: {}, childofchild1 {}", projectileModel->name.c_str(), projectileModel->children[0]->name.c_str(), projectileModel->children[0]->AsNode()->children[0]->name.c_str());
-            //    auto collObj = projectileModel->collisionObject->AsBhkNiCollisionObject();
-            //    auto bsxFlags = projectileModel->GetExtraData<RE::BSXFlags>("BSX");
-            //    if (collObj && (bsxFlags->value & 1 << 6) == 0)
-            //        bsxFlags->value |= 16;
-
-                weaponParentNode->Update(updateData);
-
-                _modelInitiated = true;
-                spdlog::debug("projectileModel changed!");
-            } else spdlog::warn("animated node or weapon model null");
-        } else spdlog::warn("projectile or projectile->Get3D2() null");
+    const auto projectileNode = projectile ? projectile->Get3D2() : nullptr;
+    if (!projectileModel || !projectileNode || projectileModel.get() != projectileNode || !weaponModelSterilizedCopy) {
+        if (!_modelInitWarned && projectileModel && projectile && projectileNode) {
+            spdlog::warn("{} model initialization is waiting: projectile node {}, model copy {}", weap ? weap->GetFullName() : "unknown weapon", static_cast<const void*>(projectileNode), static_cast<const void*>(weaponModelSterilizedCopy.get()));
+            _modelInitWarned = true;
+        }
+        return;
     }
+
+    const auto& children = projectileModel->GetChildren();
+    if (children.empty()) {
+        if (!_modelInitWarned) {
+            spdlog::warn("{} projectile model has no attachment node", weap ? weap->GetFullName() : "unknown weapon");
+            _modelInitWarned = true;
+        }
+        return;
+    }
+
+    auto weaponParentBone = children[0];
+    weaponParentNode.reset(weaponParentBone ? weaponParentBone->AsNode() : nullptr);
+    if (!weaponParentNode) {
+        if (!_modelInitWarned) {
+            spdlog::warn("{} projectile attachment node is not a NiNode", weap ? weap->GetFullName() : "unknown weapon");
+            _modelInitWarned = true;
+        }
+        return;
+    }
+
+    replacedProjectileModel = std::move(weaponModelSterilizedCopy);
+    weaponParentNode->GetFlags().reset(RE::NiAVObject::Flag::kHidden);
+    weaponParentNode->GetFlags() |= RE::NiAVObject::Flag::kAlwaysDraw;
+    if (replacedProjectileModel->parent) {
+        replacedProjectileModel->parent->DetachChild(replacedProjectileModel.get());
+        replacedProjectileModel->parent = nullptr;
+    }
+
+    RE::NiUpdateData updateData;
+    updateData.flags.set(RE::NiUpdateData::Flag::kNone);
+    updateData.time = 0.f;
+    replacedProjectileModel->Update(updateData);
+
+    replacedProjectileModel->local = RE::NiTransform();
+    weaponParentNode->local = RE::NiTransform();
+    weaponParentNode->AttachChild(replacedProjectileModel.get(), false);
+    ObjectUtil::Node::ReplaceRigidBody(projectileModel.get(), ObjectUtil::Node::GetRigidBody(replacedProjectileModel.get()));
+    weaponParentNode->Update(updateData);
+    projectileModel->GetFlags().reset(RE::NiAVObject::Flag::kHidden);
+    projectileModel->GetFlags() |= RE::NiAVObject::Flag::kAlwaysDraw;
+    if (replacedProjectileModel->parent != weaponParentNode.get()) {
+        if (!_modelInitWarned) {
+            spdlog::warn("{} weapon model attachment failed: projectile={}, attachment={}, weaponModel={}",
+                weap ? weap->GetFullName() : "unknown weapon",
+                static_cast<const void*>(projectileModel.get()),
+                static_cast<const void*>(weaponParentNode.get()),
+                static_cast<const void*>(replacedProjectileModel.get()));
+            _modelInitWarned = true;
+        }
+        return;
+    }
+
+    _modelInitiated = true;
+    _modelInitWarned = false;
 }
+
 bool ThrownWeapon::InitiateTrail() noexcept
 {
     if (!_trailInitiated) {
@@ -174,6 +225,19 @@ bool ThrownWeapon::InitiateTrail() noexcept
             trailData.trailOverride.meshOverride       = meshOverride;
             trailData.trailOverride.baseColorScaleMult = Config::TrailColorScaleMult * intensity;
             trailData.trailOverride.lifetimeMult       = Config::TrailLifetimeMult * intensity;
+            switch (weapon.GetType()) {
+            case RelicType::kLeviathanAxe:
+                trailData.trailOverride.baseColorOverride = Config::TrailColorLeviathan;
+                break;
+            case RelicType::kMjolnir:
+                trailData.trailOverride.baseColorOverride = Config::TrailColorMjolnir;
+                break;
+            case RelicType::kDraupnir:
+                trailData.trailOverride.baseColorOverride = Config::TrailColorDraupnir;
+                break;
+            default:
+                break;
+            }
 
             if (Config::DrawTrails && (APIs::precision || APIs::Request())) {
                 trailData.transformOverride.additionalRotation = RE::NiMatrix3(0.f, 0.f, -NI_HALF_PI);
@@ -337,9 +401,12 @@ bool ThrownWeapon::Throw(Thrower* a_thrower, const RotationType a_rotationType, 
         return result;
     }
 
+    const auto& throwSnapshot = thrower->GetThrowSnapshot();
+    const bool useSnapshot = throwSnapshot.has_value();
+
     rotationType = a_rotationType;
     throwingType = a_throwType;
-    startWorldRotation = weaponBone->world.rotate;
+    startWorldRotation = useSnapshot ? throwSnapshot->weaponRotation : weaponBone->world.rotate;
 
     auto weaponDamage = (float)weap->attackDamage;
     if (throwerActor->IsPlayerRef()) {
@@ -347,17 +414,19 @@ bool ThrownWeapon::Throw(Thrower* a_thrower, const RotationType a_rotationType, 
         weaponDamage *= PlayerAttackDamageMultByDifficulty(difficulty);
     }
 
-    const auto& handTransform = rHandBone->world;
-    const auto& handPeviousTransform = rHandBone->previousWorld;
-    const auto handVelocity = (handTransform.translate - handPeviousTransform.translate) / *g_deltaTime;    // g_deltaTimeRealTime?
-    auto origin = handTransform.translate;
+    const auto handPosition = useSnapshot ? throwSnapshot->handPosition : rHandBone->world.translate;
+    const auto handPreviousPosition = useSnapshot ? throwSnapshot->handPreviousPosition : rHandBone->previousWorld.translate;
+    const auto handVelocity = (handPosition - handPreviousPosition) / *g_deltaTime;    // g_deltaTimeRealTime?
+    auto origin = handPosition;
 
     if (a_pRot.has_value()) {
         projectileRotation = a_pRot.value();
     } else if (a_throwType == ThrowType::kMelee) {
         throwerActor->Unk_A0(weaponBone, projectileRotation.x, projectileRotation.z, origin);
     } else {
-        projectileRotation = RE::Projectile::ProjectileRot(throwerActor->GetAimAngle(), throwerActor->GetAimHeading());
+        projectileRotation = useSnapshot
+            ? RE::Projectile::ProjectileRot(throwSnapshot->aimAngle, throwSnapshot->aimHeading)
+            : RE::Projectile::ProjectileRot(throwerActor->GetAimAngle(), throwerActor->GetAimHeading());
     }
     auto throwDir = Algebra::PitchYawToVector(projectileRotation);
     throwDir.Unitize();
@@ -382,10 +451,12 @@ bool ThrownWeapon::Throw(Thrower* a_thrower, const RotationType a_rotationType, 
 
     const float impulse = thrower->GetImpulsePower(weap->weight);    // [mN.s]
 
-    RE::NiPoint3 throwerVelocity; throwerActor->GetLinearVelocity(throwerVelocity);
+    RE::NiPoint3 throwerVelocity;
+    if (useSnapshot) throwerVelocity = throwSnapshot->actorVelocity;
+    else throwerActor->GetLinearVelocity(throwerVelocity);
     RE::NiPoint3 throwVelocity = throwerVelocity + throwDir * impulse / weap->weight;
 
-    length = weaponBone->worldBound.radius;
+    length = useSnapshot ? throwSnapshot->weaponRadius : weaponBone->worldBound.radius;
     targetLocalRotation = RotationAngle(a_rotationType);
     targetLocalTranslation = TranslationOffset(a_rotationType, length, Config::HitRotationZcos);
 
@@ -433,23 +504,8 @@ bool ThrownWeapon::Throw(Thrower* a_thrower, const RotationType a_rotationType, 
         //    if (auto weaponCopyNode = weaponCopy ? weaponCopy->AsNode() : nullptr) {
         //        weaponModelCopy = RE::NiPointer<RE::NiNode>(weaponCopyNode);
         //    }
-            auto copyWeaponModel = weaponBone->Clone();
-            auto copyWeaponModelNode = copyWeaponModel ? copyWeaponModel->AsNode() : nullptr;
-            weaponModelCopy.reset(copyWeaponModelNode);
-            if (weaponModelCopy) {
-                weaponModelCopy->local = RE::NiTransform();
-                weaponModelCopy->GetFlags() |= RE::NiAVObject::Flag::kAlwaysDraw;
-            }
-            auto copyWeaponModelSterilizedObj = weaponBone->Clone();
-            auto copyWeaponModelSterilized = copyWeaponModelSterilizedObj ? copyWeaponModelSterilizedObj->AsNode() : static_cast<RE::NiAVObject*>(copyWeaponModelSterilizedObj);
-            if (copyWeaponModelSterilized) {
-            //    ObjectUtil::Node::RemoveCollisionObject(copyWeaponModelSterilized);
-                weaponModelSterilizedCopy.reset(copyWeaponModelSterilized->AsNode());
-                if (weaponModelSterilizedCopy) {
-                    weaponModelSterilizedCopy->local = RE::NiTransform();
-                    weaponModelSterilizedCopy->GetFlags() |= RE::NiAVObject::Flag::kAlwaysDraw;
-                }
-            }
+            if (!PrepareWeaponModel(weaponBone))
+                spdlog::error("{} weapon model could not be cloned for throwing", weap->GetFullName());
         } else if (replacedProjectileModel) {
             weaponModelSterilizedCopy = std::move(replacedProjectileModel);
             if (weaponModelSterilizedCopy->parent) {
@@ -480,13 +536,18 @@ bool ThrownWeapon::Throw(Thrower* a_thrower, const RotationType a_rotationType, 
                     weapon.droppedWeaponKeep.get()->Disable();
             }
         }
-        if (weapon.droppedWeaponKeep.get().get()) {
+        if (auto container = weapon.droppedWeaponKeep.get().get()) {
             ObjectUtil::Actor::UnEquipItem(throwerActor, false, false, false, true, true, true);
             ObjectUtil::Actor::ResetEquipAnimationAfter(100, throwerActor);
 
-            RE::ExtraDataList* xDataList = ExtraDataUtil::FindExtraListWithUniqueID(throwerActor, weap);
+            auto xDataList = ExtraDataUtil::FindBaseExtraList(throwerActor, weap);
+            const auto relicUniqueID = static_cast<std::uint16_t>(weapon.relicIdentity & 0xFFFFu);
+            if (xDataList && relicUniqueID != 0u && !ExtraDataUtil::IsWornList(xDataList)) {
+                if (!ExtraDataUtil::SetRelicIdentity(xDataList, weap->formID, relicUniqueID))
+                    spdlog::warn("Throw: {} identity {:04X} could not be stamped onto its inventory list", weap->GetFullName(), relicUniqueID);
+            }
             if (!xDataList)
-                spdlog::warn("Throw: {} has no unique ID list, its identity may change after pickup!", weap->GetFullName());
+                spdlog::warn("Throw: {} has no transferable extra list; the engine will remove the item by form", weap->GetFullName());
 
         //    if (auto projXList = ExtraDataUtil::GetReferenceExtraList(projectile); projXList && xDataList) {
         //        if (auto xListCopy = ExtraDataUtil::DeepCopyExtraDataList(xDataList); xListCopy) {
@@ -495,16 +556,19 @@ bool ThrownWeapon::Throw(Thrower* a_thrower, const RotationType a_rotationType, 
         //        }
         //    }
 
-            currentReference = weapon.droppedWeaponKeep.get().get();
-            throwerActor->RemoveItem(weap, 1, RE::ITEM_REMOVE_REASON::kStoreInContainer, xDataList, weapon.droppedWeaponKeep.get().get());
+            currentReference = nullptr;
+            throwerActor->RemoveItem(weap, 1, RE::ITEM_REMOVE_REASON::kStoreInContainer, xDataList, container);
+            if (relicUniqueID != 0u && ExtraDataUtil::GetInventoryEntry(container, weap)
+                && !ExtraDataUtil::EnsureInventoryIdentity(container, weap, relicUniqueID))
+                spdlog::warn("Throw: {} identity {:04X} could not be verified in the stored-weapon container", weap->GetFullName(), relicUniqueID);
         //    currentReference = throwerActor->DropObject(weap, xDataList, 1, nullptr, nullptr).get().get();
-        //    currentReference->Disable();
 
         //    currentReference->extraList.RemoveByType(RE::ExtraDataType::kHotkey);
 
             throwerParent->SetRightHandRelic(nullptr);
             weapon.isEquipped = false;
             weapon.SetWielder(nullptr);
+
             result = true;
         } else {
             spdlog::error("can't found container 0x1D13C from Skyrim.esm to store the weapon!");
@@ -522,20 +586,7 @@ bool ThrownWeapon::Throw(Thrower* a_thrower, const RotationType a_rotationType, 
 
 void ThrownWeapon::UpdateProjectile(RE::Projectile* a_this, float a_delta)
 {
-    auto projectileNode = a_this->Get3D2();
-    if (!projectileNode) {
-        spdlog::warn("projectile {}'s 3d not loaded", a_this->GetName());
-        return;
-    }
-    if (projectileModel.get() != projectileNode) {
-        projectileModel.reset(projectileNode->AsFadeNode());
-        if (GetThrowState() == ThrowState::kThrown) {
-            GetSoundManager().PlayThrowingLoopSounds(reinterpret_cast<RE::NiAVObject**>(&projectileModel));
-        }
-        launchTime = AsyncUtil::GameTime::GetEngineTime();
-        livingTime = 0.f;
-    }
-    InitiateModel();
+    if (!a_this) return;
 
     auto& runtimeData = a_this->GetProjectileRuntimeData();
     const auto& projectileLivingTime = runtimeData.livingTime;
@@ -548,14 +599,51 @@ void ThrownWeapon::UpdateProjectile(RE::Projectile* a_this, float a_delta)
     position   = pos;
     velocity   = vel;
 
-    if (_hitTransformApplied) { //  to prevent impact orientation application
+    if (_hitTransformApplied) {
         angle = angles;
     } else {
         direction = dir;
         angles = angle;
     }
 
+    auto projectileNode = a_this->Get3D2();
+    if (!projectileNode) {
+        if (_projectile3DLoadRetry <= 0.f) {
+            _projectile3DLoadRetry = 0.1f;
+            a_this->Load3D(false);
+            projectileNode = a_this->Get3D2();
+        }
+        if (!projectileNode) {
+            if (!_projectile3DWarned) {
+                spdlog::debug("{} projectile 3D is not streamed yet; recall simulation will continue", weap ? weap->GetFullName() : "unknown weapon");
+                _projectile3DWarned = true;
+            }
+            _projectile3DLoadRetry = std::max(0.f, _projectile3DLoadRetry - a_delta);
+            return;
+        }
+    }
 
+    auto projectileFadeNode = projectileNode->AsFadeNode();
+    if (!projectileFadeNode) {
+        if (!_projectile3DWarned) {
+            spdlog::warn("{} projectile 3D node is not a fade node", weap ? weap->GetFullName() : "unknown weapon");
+            _projectile3DWarned = true;
+        }
+        return;
+    }
+
+    _projectile3DLoadRetry = 0.f;
+    _projectile3DWarned = false;
+    if (projectileModel.get() != projectileNode) {
+        projectileModel.reset(projectileFadeNode);
+        if (GetThrowState() == ThrowState::kThrown)
+            GetSoundManager().PlayThrowingLoopSounds(reinterpret_cast<RE::NiAVObject**>(&projectileModel));
+        launchTime = AsyncUtil::GameTime::GetEngineTime();
+        livingTime = 0.f;
+    }
+    InitiateModel();
+
+    livingTime = GetLivingTime();
     if (projState == ProjectileState::kTransition) return;
 
     if (projectileLivingTime > 0.3f && GetThrowState() == ThrowState::kThrown) SetThrowState(ThrowState::kCanArrive);
@@ -580,6 +668,7 @@ void ThrownWeapon::UpdateProjectile(RE::Projectile* a_this, float a_delta)
     UpdateRotation(a_delta, livingTime, angle);
     UpdateTranslation(a_delta, livingTime);
 }
+
 bool ThrownWeapon::OnHit(RE::ArrowProjectile* a_projectile, RE::hkpAllCdPointCollector* a_collector)
 {
     return weapon.OnHit(*this, a_projectile, a_collector);

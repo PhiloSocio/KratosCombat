@@ -50,6 +50,12 @@ void RelicWeapon::SetWielder(BaseActor* a_actor) {
         isEquipped = false;
     }
 }
+void RelicWeapon::RestoreWielderState(BaseActor* a_wielder, BaseActor* a_lastWielder)
+{
+    wielder = a_wielder && a_wielder->IsValid() ? a_wielder : nullptr;
+    lastWielder = a_lastWielder && a_lastWielder->IsValid() ? a_lastWielder : nullptr;
+    isEquipped = wielder != nullptr;
+}
 void RelicWeapon::SetOwner(BaseActor* a_actor) {
     if (a_actor && a_actor->IsValid()) {
         owner = a_actor;

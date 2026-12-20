@@ -46,6 +46,7 @@ protected:
     RE::NiAVObject*  callerWeaponBone = nullptr;
     RE::NiPointer<RE::NiAVObject> callerBreastBone;
     RE::NiAVObject* model = nullptr;
+    bool arrivingSoundsStarted = false;
     RE::NiMatrix3 startRotation = RE::NiMatrix3();
     RE::NiPoint3 handPosition;
     RE::NiPoint3 startPosition;

@@ -49,25 +49,29 @@ public:
     static void Hook()
     {
         REL::Relocation<std::uintptr_t> PlayerCharacterVtbl{ RE::VTABLE_PlayerCharacter[0] };
+        REL::Relocation<std::uintptr_t> PlayerCharacterVtbl2{ RE::VTABLE_PlayerCharacter[2] };
 
         _Update             = PlayerCharacterVtbl.write_vfunc(0xAD, Update);
-//      _ProcessEventPC     = PlayerCharacterVtbl.write_vfunc(0x01, ProcessEventPC);
+        _PlayerProcessEvent = PlayerCharacterVtbl2.write_vfunc(0x01, PlayerProcessEvent);
 //      _UnequipItem        = PlayerCharacterVtbl.write_vfunc(0xA1, UnequipItem);
         _OnEquipItem        = PlayerCharacterVtbl.write_vfunc(0xB2, OnEquipItem);
+        _DropObject         = PlayerCharacterVtbl.write_vfunc(0xCB, DropObject);
     }
 private:
     static void Update(RE::PlayerCharacter* a_this, const float a_delta);
-    static EventChecker ProcessEventPC(RE::BSTEventSink<RE::BSAnimationGraphEvent>* a_sink, RE::BSAnimationGraphEvent* a_event, RE::BSTEventSource<RE::BSAnimationGraphEvent>* a_dispatcher);
+    static EventChecker PlayerProcessEvent(RE::BSTEventSink<RE::BSAnimationGraphEvent>* a_this, const RE::BSAnimationGraphEvent* a_event, RE::BSTEventSource<RE::BSAnimationGraphEvent>* a_source);
 //  static void UnequipItem(RE::PlayerCharacter* a_this, std::uint64_t a_arg1, RE::TESBoundObject* a_object);
     static void OnEquipItem(RE::PlayerCharacter* a_this, bool a_playAnim);
+    static RE::ObjectRefHandle DropObject(RE::PlayerCharacter* a_this, const RE::TESBoundObject* a_object, RE::ExtraDataList* a_extraList, std::int32_t a_count, const RE::NiPoint3* a_dropLoc = 0, const RE::NiPoint3* a_rotate = 0);
 
     static bool ModEvent(RE::BSAnimationGraphEvent* a_event, RE::BSTEventSource<RE::BSAnimationGraphEvent>* a_dispatcher);
     static bool SkipAnim(RE::PlayerCharacter* a_this, bool a_playAnim);
 
-    static inline REL::Relocation<decltype(Update)>         _Update;
-    static inline REL::Relocation<decltype(ProcessEventPC)> _ProcessEventPC;
-//  static inline REL::Relocation<decltype(UnequipItem)>    _UnequipItem;
-    static inline REL::Relocation<decltype(OnEquipItem)>    _OnEquipItem;
+    static inline REL::Relocation<decltype(Update)>             _Update;
+    static inline REL::Relocation<decltype(PlayerProcessEvent)> _PlayerProcessEvent;
+//  static inline REL::Relocation<decltype(UnequipItem)>        _UnequipItem;
+    static inline REL::Relocation<decltype(OnEquipItem)>        _OnEquipItem;
+    static inline REL::Relocation<decltype(DropObject)>         _DropObject;
 };
 
 class NPCHook
@@ -77,23 +81,32 @@ public:
     {
         REL::Relocation<std::uintptr_t> ActorVtbl{ RE::VTABLE_Actor[0] };
         REL::Relocation<std::uintptr_t> CharacterVtbl{ RE::VTABLE_Character[0] };
+        REL::Relocation<std::uintptr_t> CharacterVtbl2{ RE::VTABLE_Character[2] };
 
         _Update                 = ActorVtbl.write_vfunc(0xAD, Update);
-//      _ProcessEventPC         = PlayerActorVtbl.write_vfunc(0x01, ProcessEventPC);
+        _CharacterProcessEvent  = CharacterVtbl2.write_vfunc(0x01, CharacterProcessEvent);
 //      _UnequipItem            = PlayerActorVtbl.write_vfunc(0xA1, UnequipItem);
         _OnEquipItem            = ActorVtbl.write_vfunc(0xB2, OnEquipItem);
         _AddObjectToContainer   = CharacterVtbl.write_vfunc(0x5A, AddObjectToContainer);
+        _DropObjectActor        = ActorVtbl.write_vfunc(0xCB, DropObjectActor);
+        _DropObject             = CharacterVtbl.write_vfunc(0xCB, DropObject);
     }
 private:
     static void Update(RE::Actor* a_this, const float a_delta);
+    static EventChecker CharacterProcessEvent(RE::BSTEventSink<RE::BSAnimationGraphEvent>* a_this, const RE::BSAnimationGraphEvent* a_event, RE::BSTEventSource<RE::BSAnimationGraphEvent>* a_source);
 //  static void UnequipItem(RE::Actor* a_this, std::uint64_t a_arg1, RE::TESBoundObject* a_object);
     static void OnEquipItem(RE::Actor* a_this, bool a_playAnim);
     static void AddObjectToContainer(RE::Actor* a_this, RE::TESBoundObject* a_object, RE::ExtraDataList* a_extraList, std::int32_t a_count, RE::TESObjectREFR* a_fromRefr);
+    static RE::ObjectRefHandle DropObjectActor(RE::Actor* a_this, const RE::TESBoundObject* a_object, RE::ExtraDataList* a_extraList, std::int32_t a_count, const RE::NiPoint3* a_dropLoc = 0, const RE::NiPoint3* a_rotate = 0);
+    static RE::ObjectRefHandle DropObject(RE::Actor* a_this, const RE::TESBoundObject* a_object, RE::ExtraDataList* a_extraList, std::int32_t a_count, const RE::NiPoint3* a_dropLoc = 0, const RE::NiPoint3* a_rotate = 0);
 
-    static inline REL::Relocation<decltype(Update)>         _Update;
-//  static inline REL::Relocation<decltype(UnequipItem)>    _UnequipItem;
-    static inline REL::Relocation<decltype(OnEquipItem)>    _OnEquipItem;
-    static inline REL::Relocation<decltype(AddObjectToContainer)>   _AddObjectToContainer;
+    static inline REL::Relocation<decltype(Update)>                _Update;
+    static inline REL::Relocation<decltype(CharacterProcessEvent)> _CharacterProcessEvent;
+//  static inline REL::Relocation<decltype(UnequipItem)>           _UnequipItem;
+    static inline REL::Relocation<decltype(OnEquipItem)>           _OnEquipItem;
+    static inline REL::Relocation<decltype(AddObjectToContainer)>  _AddObjectToContainer;
+    static inline REL::Relocation<decltype(DropObject)>            _DropObjectActor;
+    static inline REL::Relocation<decltype(DropObject)>            _DropObject;
 };
 
 class AttackHook

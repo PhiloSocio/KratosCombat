@@ -87,7 +87,7 @@ void Draupnir::PostThrow(ThrownWeapon& a_weapon)
     a_weapon.gravity = 2.34f;
     a_weapon.gravity /= std::max(std::powf(a_weapon.throwingChargeDuration + 1.f, 3.f), 0.01f);
     a_weapon.gravity = std::max(a_weapon.gravity, 0.5f);
-    a_weapon.trailData.trailOverride.baseColorOverride = a_weapon.trailData.GetColorByIndex(Config::TrailColorIndexLeviathan);
+    a_weapon.trailData.trailOverride.baseColorOverride = Config::TrailColorDraupnir;
 
     if (a_weapon.throwingType == ThrowType::kArtilleryThrow && !draupnirRainStarted)
         ArtilleryOfTheAncients(Config::DraupnirRainInterval, Config::DraupnirRainDuration);

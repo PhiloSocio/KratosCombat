@@ -6,12 +6,18 @@
 #include "Capabilities/Rager.h"
 
 Kratos::Kratos(RE::ActorHandle a_actorHandle) :
-    BaseActor(a_actorHandle)
+    BaseActor(a_actorHandle),
+    ai(*this)
 {
     AddCapability(std::make_unique<Thrower>());
     AddCapability(std::make_unique<Charger>());
     AddCapability(std::make_unique<Caller>());
     AddCapability(std::make_unique<Rager>());
+}
+
+void Kratos::OnThrownRelicHit(ThrownWeapon& a_weapon, RE::Actor* a_victim)
+{
+    ai.OnThrownRelicHit(a_weapon, a_victim);
 }
 
 void Kratos::Update(float a_delta)

@@ -70,3 +70,13 @@ enum class ThrowType : std::uint8_t {
     kMelee,
     kArtilleryThrow    //  launched from high above onto the target area, like a mortar barrage
 };
+
+struct ThrowSnapshot {
+    RE::NiPoint3 handPosition;
+    RE::NiPoint3 handPreviousPosition;
+    RE::NiMatrix3 weaponRotation;
+    RE::NiPoint3 actorVelocity;
+    float weaponRadius = 0.f;
+    float aimAngle = 0.f;
+    float aimHeading = 0.f;
+};

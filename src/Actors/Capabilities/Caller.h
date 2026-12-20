@@ -36,10 +36,13 @@ private:
             kAbandoned,
             kStolen,
             kHoming,
-            kIdle
+            kIdle,
+            kStucked,
+            kDropped
         };
         RelicWeapon* weapon = nullptr;
         State state;
+        uint16_t recency = 0u;
     };
 
 

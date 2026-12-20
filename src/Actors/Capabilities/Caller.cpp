@@ -10,15 +10,39 @@ void Caller::CallWeapon(SmartRelicWeapon* a_weaponToCall)
 {
     if (parent && parent->IsValid()) {
         bool success = false;
-        if (a_weaponToCall && a_weaponToCall->Call(this, false); success) {
+        if (a_weaponToCall && (success = a_weaponToCall->Call(this, false))) {
+            spdlog::info("{} is calling {}", parent->GetActor()->GetName(), a_weaponToCall->weap->fullName);
             return;
         } else if (auto weaponToCall = _weaponToCall ? _weaponToCall->As<SmartRelicWeapon>() : nullptr) {
             std::optional<float> delay = (weaponToCall && weaponToCall->GetType() == RelicType::kMjolnir) ? Config::MjolnirArrivingDelay : std::nullopt;
-            if (auto wielder = weaponToCall->GetWielder(); wielder && wielder->GetActor() != parent->GetActor()) {
-            //    if (success = weaponToCall->Call(this, false, 1.618f); success) {
-            //        weaponToCall->currentReference = wielder->GetActor()->DropObject(weaponToCall->GetWeapon(), nullptr, 1, nullptr, nullptr).get().get();
-                    spdlog::info("weapon forcefully called from {}", wielder->GetActor()->GetName());
-            //    }
+            if (auto wielder = weaponToCall->GetWielder()) {
+                if (auto wielderActor = wielder->GetActor(); wielderActor && wielderActor != parent->GetActor()) {
+                    auto taskInterface = SKSE::GetTaskInterface();
+                    if (!taskInterface) {
+                        spdlog::error("can't queue forced weapon call inventory transfer on the main thread");
+                    } else if (success = weaponToCall->Call(this, false); success) {
+                        const auto actorHandle = wielderActor->GetHandle();
+                        const auto container = weaponToCall->GetWeaponContainer();
+                        const auto containerHandle = container ? container->CreateRefHandle() : RE::ObjectRefHandle();
+                        const auto weaponForm = weaponToCall->GetWeapon();
+                        const auto relicUniqueID = RelicManager::GetRelicUniqueID(*weaponToCall);
+                        taskInterface->AddTask([actorHandle, containerHandle, weaponForm, relicUniqueID]() {
+                            auto actor = actorHandle.get().get();
+                            if (!actor || !weaponForm) return;
+
+                            if (!ExtraDataUtil::EnsureInventoryIdentity(actor, weaponForm, relicUniqueID))
+                                spdlog::warn("Caller: {} identity {:04X} could not be verified in {}'s inventory", weaponForm->GetFullName(), relicUniqueID, actor->GetName());
+                            auto xDataList = ExtraDataUtil::FindTransferExtraList(actor, weaponForm, relicUniqueID);
+                            if (!xDataList)
+                                spdlog::warn("Caller: {} has no unique ID list, its identity may change after pickup!", weaponForm->GetFullName());
+
+                            actor->RemoveItem(weaponForm, 1, RE::ITEM_REMOVE_REASON::kStoreInContainer, xDataList, containerHandle.get().get());
+                        });
+                        spdlog::info("weapon forcefully called from {}", wielderActor->GetName());
+                    } else {
+                        spdlog::info("{} has failed to forcefully call {}", parent->GetActor()->GetName(), weaponToCall->weap->fullName);
+                    }
+                }
             } else if (success = weaponToCall->Call(this, false, delay); success) {
                 spdlog::info("{} has successfully called {}", parent->GetActor()->GetName(), weaponToCall->weap->fullName);
             } else {
@@ -36,47 +60,58 @@ RelicWeapon* Caller::FindCallableRelic() const noexcept
     RelicWeapon* bestOption = nullptr;
     if (const auto& knownRelics = parent->GetKnownRelics(); !knownRelics.empty()) {
         std::vector<CallableOption> options;
-        for (const auto& relicID : knownRelics) {
-            auto relic = RelicManager::GetSingleton()->GetActiveRelic(relicID);
-            spdlog::debug("0");
+        for (uint16_t i = 0u; i < knownRelics.size(); ++i) {
+            auto relic = RelicManager::GetSingleton()->GetActiveRelic(knownRelics[i]);
             if (!relic || !relic->HasAbility(RelicAbility::kCallable)) continue;
-            spdlog::debug("1");
             auto owner = relic->GetOwner();
+            const bool isDropped = relic->currentReference != nullptr;
+            const bool wasOwnedByParent = owner == parent || relic->GetLastWielder() == parent || relic->GetWielder() == parent;
+            const auto throwableRelic = relic->As<ThrowableRelicWeapon>();
+            if (isDropped) {
+                if (wasOwnedByParent) {
+                    options.emplace_back(relic, CallableOption::State::kDropped, i);
+                    spdlog::debug("{} is a dropped callable relic of {} at reference {:08X}", relic->weap->GetFullName(), parent->GetActor()->GetName(), relic->currentReference->formID);
+                } else if (owner && alterationLevel > owner->meleeSkill * 3.f) {
+                    options.emplace_back(relic, CallableOption::State::kStealing, i);
+                } else if (!owner) {
+                    options.emplace_back(relic, CallableOption::State::kAbandoned, i);
+                }
+                continue;
+            }
+            if (throwableRelic && wasOwnedByParent && throwableRelic->HasStuckedThrownWeapon()) {
+                options.emplace_back(relic, CallableOption::State::kStucked, i);
+                spdlog::debug("{} is a stuck callable relic of {}", relic->weap->GetFullName(), parent->GetActor()->GetName());
+                continue;
+            }
             if (owner && owner == parent) {
                 if (auto wielder = relic->GetWielder()) {
                     if (wielder == parent) {
-                        options.emplace_back(relic, CallableOption::State::kSheathed);
+                        options.emplace_back(relic, CallableOption::State::kSheathed, i);
                         spdlog::error("WEIRD! Caller {} already equipping {}. This should never happen.", parent->GetActor()->GetName(), relic->weap->GetFullName());
                         continue;
                     } else if (alterationLevel > wielder->meleeSkill * 2.f) {
-                        spdlog::debug("2");
-                        options.emplace_back(relic, CallableOption::State::kStolen);
+                        options.emplace_back(relic, CallableOption::State::kStolen, i);
                         continue;   //  break;
                     }
                 } else if (const auto thrownRelic = relic->As<ThrowableRelicWeapon>()) {
                     auto carrier = relic->GetCarrier();
                     if (thrownRelic->HasActiveThrownWeapon()) {
                         if (carrier && carrier != parent) {
-                            spdlog::debug("3a");
-                            options.emplace_back(relic, CallableOption::State::kStolen);
+                            options.emplace_back(relic, CallableOption::State::kStolen, i);
                         } else {
-                            spdlog::debug("3b");
-                            options.emplace_back(relic, CallableOption::State::kIdle);
+                            options.emplace_back(relic, CallableOption::State::kIdle, i);
                         }
                         continue;
                     }
 
                     if (carrier && carrier != parent) {
-                        spdlog::debug("3c");
-                        options.emplace_back(relic, CallableOption::State::kStolen);
+                        options.emplace_back(relic, CallableOption::State::kStolen, i);
                         continue;
                     } else if (carrier == parent) {
-                        spdlog::debug("3d");
-                        options.emplace_back(relic, CallableOption::State::kSheathed);
+                        options.emplace_back(relic, CallableOption::State::kSheathed, i);
                         continue;
                     } else {
-                        spdlog::debug("3e");
-                        options.emplace_back(relic, CallableOption::State::kIdle);
+                        options.emplace_back(relic, CallableOption::State::kIdle, i);
                         continue;
                     }
                 } else {
@@ -84,36 +119,34 @@ RelicWeapon* Caller::FindCallableRelic() const noexcept
                 }
             } else if (auto wielder = relic->GetWielder()) {
                 if (wielder == parent) {
-                    options.emplace_back(relic, CallableOption::State::kSheathed);
+                    options.emplace_back(relic, CallableOption::State::kSheathed, i);
                     spdlog::error("WEIRD! Caller {} already equipping {}. This should never happen.", parent->GetActor()->GetName(), relic->weap->GetFullName());
                     continue;
                 } else if (alterationLevel > wielder->meleeSkill * 3.f) {
-                    spdlog::debug("4");
-                    options.emplace_back(relic, CallableOption::State::kStealing);
+                    options.emplace_back(relic, CallableOption::State::kStealing, i);
                     continue;   //  break;
                 }
             } else if (const auto thrownRelic = relic->As<ThrowableRelicWeapon>()) {
-                spdlog::debug("5");
                 if (!relic->GetCarrier() && thrownRelic->HasActiveThrownWeapon()) {
-                    options.emplace_back(relic, CallableOption::State::kAbandoned);
+                    options.emplace_back(relic, CallableOption::State::kAbandoned, i);
                     continue;   //  break;
                 } else if (relic->GetCarrier() != parent) {
-                    options.emplace_back(relic, CallableOption::State::kStealing);
+                    options.emplace_back(relic, CallableOption::State::kStealing, i);
                     continue;
                 } else if (relic->GetCarrier()) {
-                    options.emplace_back(relic, CallableOption::State::kSheathed);
+                    options.emplace_back(relic, CallableOption::State::kSheathed, i);
                     continue;
                 }
             } else {
-                spdlog::debug("6");
                 continue;
             }
         }
 
         if (!options.empty()) {
-            std::sort(options.begin(), options.end(), 
+            std::stable_sort(options.begin(), options.end(), 
                 [&](const auto& a, const auto& b) {
-                    return a.state > b.state;
+                    if (a.state != b.state) return a.state > b.state;
+                    return a.recency > b.recency;
                 }
             );
             bestOption = options.front().weapon;

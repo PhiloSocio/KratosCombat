@@ -85,7 +85,7 @@ void Mjolnir::PostThrow(ThrownWeapon& a_weapon)
     a_weapon.gravity = std::max(a_weapon.gravity, 0.5f);
 
     a_weapon.isLastThrowCharged = a_weapon.ench != nullptr;
-    a_weapon.trailData.trailOverride.baseColorOverride = a_weapon.trailData.GetColorByIndex(Config::TrailColorIndexMjolnir);
+    a_weapon.trailData.trailOverride.baseColorOverride = Config::TrailColorMjolnir;
 
     const auto thrower = a_weapon.throwerParent->GetCapabilityAs<Thrower>();
     a_weapon.isPenetrating = thrower && thrower->IsThrowing(ThrowType::kPowerThrow);

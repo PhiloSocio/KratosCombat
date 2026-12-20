@@ -70,13 +70,15 @@ float Thrower::GetChargeMultiplier() const noexcept
     return 1.f + maxEffectiveChargeDuration * _chargeDuration / (maxChargeDuration * maxChargeDuration);
 }
 
-void Thrower::ThrowWeapon(const RotationType a_rotationType, const ThrowType a_throwType)
+void Thrower::ThrowWeapon(const RotationType a_rotationType, const ThrowType a_throwType, const std::optional<ThrowSnapshot>& a_snapshot)
 {
+    _throwSnapshot = a_snapshot;
     auto rRelic = parent->GetRightHandRelic();
     if (auto thrownWeapon = rRelic ? rRelic->As<ThrowableRelicWeapon>() : nullptr) {
         if(const bool success = thrownWeapon->Throw(this, a_rotationType, std::nullopt, std::nullopt, a_throwType, _isCharging ? _chargeDuration : 0.f); success) {
             StopChargingThrow();
             lastThrownRelic = thrownWeapon;
+            parent->TouchKnownRelic(thrownWeapon);
             if (a_throwType == ThrowType::kHomingThrow) {
                 if (auto smartRelicWeapon = thrownWeapon->As<SmartRelicWeapon>(); smartRelicWeapon) {
                     smartRelicWeapon->SetState(RelicWeaponState::Type::kHoming);
@@ -90,6 +92,7 @@ void Thrower::ThrowWeapon(const RotationType a_rotationType, const ThrowType a_t
     } else {
         spdlog::warn("your weapon is not a relic");
     }
+    _throwSnapshot.reset();
 }
 
 void Thrower::OnAttach(BaseActor* a_actor)

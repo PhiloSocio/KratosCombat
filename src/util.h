@@ -264,7 +264,7 @@ namespace ExtraDataUtil //  huge thanks to D7ry
     {
         return a_list && (a_list->HasType<RE::ExtraWorn>() || a_list->HasType<RE::ExtraWornLeft>());
     }
-    [[nodiscard]] inline static std::optional<uint16_t> GetUniqueID(RE::TESObjectREFR* a_container, RE::TESBoundObject* a_object, std::optional<uint16_t> a_pad16 = std::nullopt)
+    [[nodiscard]] inline static std::optional<uint16_t> GetUniqueID(RE::TESObjectREFR* a_container, RE::TESBoundObject* a_object, std::optional<uint16_t> a_pad16 = 6969u)
     {
         if (!a_container || !a_object) return std::nullopt;
 
@@ -280,12 +280,30 @@ namespace ExtraDataUtil //  huge thanks to D7ry
         return std::nullopt;
     }
     //  Reads the persistent unique ID from a single extra data list.
-    [[nodiscard]] inline static std::optional<uint16_t> GetUniqueIDFromExtraList(RE::ExtraDataList* a_xList)
+    [[nodiscard]] inline static std::optional<uint16_t> GetUniqueIDFromExtraList(RE::ExtraDataList* a_xList, std::optional<uint16_t> a_pad16 = 6969u)
     {
         if (!a_xList) return std::nullopt;
-        if (auto xUniqueID = a_xList->GetByType<RE::ExtraUniqueID>(); xUniqueID && xUniqueID->uniqueID != 0)
+        if (auto xUniqueID = a_xList->GetByType<RE::ExtraUniqueID>(); xUniqueID && xUniqueID->uniqueID != 0 && (!a_pad16 || xUniqueID->pad16 == *a_pad16))
             return xUniqueID->uniqueID;
         return std::nullopt;
+    }
+    [[nodiscard]] inline static bool SetRelicIdentity(RE::ExtraDataList* a_xList, const RE::FormID a_baseFormID, const std::uint16_t a_uniqueID)
+    {
+        if (!a_xList || a_baseFormID == 0 || a_uniqueID == 0)
+            return false;
+
+        auto xUniqueID = a_xList->GetByType<RE::ExtraUniqueID>();
+        if (!xUniqueID) {
+            xUniqueID = RE::BSExtraData::Create<RE::ExtraUniqueID>();
+            if (!xUniqueID)
+                return false;
+            a_xList->Add(xUniqueID);
+        }
+
+        xUniqueID->baseID = a_baseFormID;
+        xUniqueID->uniqueID = a_uniqueID;
+        xUniqueID->pad16 = 6969u;
+        return true;
     }
     //  Returns the inventory entry's extra list that carries the persistent unique ID.
     //  The identity list is not necessarily the front one (the worn list can come first),
@@ -308,7 +326,48 @@ namespace ExtraDataUtil //  huge thanks to D7ry
         }
         return fallback;
     }
+    [[nodiscard]] inline static RE::ExtraDataList* FindTransferExtraList(RE::TESObjectREFR* a_container, RE::TESBoundObject* a_object, const std::uint16_t a_preferredUniqueID = 0u)
+    {
+        auto entry = GetInventoryEntry(a_container, a_object);
+        if (!entry || !entry->extraLists) return nullptr;
 
+        RE::ExtraDataList* stampedList = nullptr;
+        RE::ExtraDataList* plainList = nullptr;
+        std::uint32_t stampedCount = 0u;
+        std::uint32_t plainCount = 0u;
+        bool hasWornList = false;
+
+        for (auto* xList : *entry->extraLists) {
+            if (!xList) continue;
+            if (IsWornList(xList))
+                hasWornList = true;
+            if (auto uniqueID = GetUniqueIDFromExtraList(xList, std::nullopt)) {
+                if (a_preferredUniqueID != 0u && *uniqueID == a_preferredUniqueID) {
+                    stampedList = xList;
+                    ++stampedCount;
+                } else if (a_preferredUniqueID == 0u && GetUniqueIDFromExtraList(xList)) {
+                    stampedList = xList;
+                    ++stampedCount;
+                }
+            } else if (!IsWornList(xList) && !xList->HasType<RE::ExtraUniqueID>()) {
+                plainList = xList;
+                ++plainCount;
+            }
+        }
+        if (stampedCount > 1u)
+            return nullptr;
+        if (stampedCount == 1u)
+            return stampedList;
+        return hasWornList || plainCount != 1u ? nullptr : plainList;
+    }
+    inline static void StripWornData(RE::ExtraDataList* a_xList)
+    {
+        if (!a_xList) return;
+        if (a_xList->HasType<RE::ExtraWorn>())
+            a_xList->RemoveByType(RE::ExtraDataType::kWorn);
+        if (a_xList->HasType<RE::ExtraWornLeft>())
+            a_xList->RemoveByType(RE::ExtraDataType::kWornLeft);
+    }
     static bool DeleteAnExtraArrow(RE::TESObjectREFR* a_victim, RE::BSFixedString& a_arrow3Dname)
     {
         bool result = false;
@@ -378,6 +437,61 @@ namespace ExtraDataUtil //  huge thanks to D7ry
     //    return newList;
         return new RE::ExtraDataList();
     }
+    inline static bool EnsureInventoryIdentity(RE::TESObjectREFR* a_container, RE::TESBoundObject* a_object, const std::uint16_t a_uniqueID)
+    {
+        if (!a_container || !a_object || a_object->formID == 0x0 || a_uniqueID == 0u) return false;
+
+        auto entry = GetInventoryEntry(a_container, a_object);
+        if (!entry) return false;
+
+        RE::ExtraDataList* staleList = nullptr;
+        RE::ExtraDataList* plainList = nullptr;
+        std::uint32_t nonWornCount = 0u;
+        bool hasWornList = false;
+
+        if (entry->extraLists) {
+            for (auto* xList : *entry->extraLists) {
+                if (!xList)
+                    continue;
+                if (auto uniqueID = GetUniqueIDFromExtraList(xList); uniqueID && *uniqueID == a_uniqueID)
+                    return true;
+                if (IsWornList(xList)) {
+                    hasWornList = true;
+                    continue;
+                }
+
+                ++nonWornCount;
+                if (auto xUID = xList->GetByType<RE::ExtraUniqueID>()) {
+                    if (xUID->pad16 == 6969u && !staleList)
+                        staleList = xList;
+                } else if (!plainList) {
+                    plainList = xList;
+                }
+            }
+        }
+
+        if (entry->countDelta != 1 || hasWornList) return false;
+
+        if (nonWornCount == 1u) {
+            auto target = staleList ? staleList : plainList;
+            if (target)
+                return SetRelicIdentity(target, a_object->formID, a_uniqueID);
+        } else if (nonWornCount != 0u) {
+            return false;
+        }
+
+        if (entry->extraLists && !entry->extraLists->empty())
+            return false;
+
+        auto identityList = CreateExtraDataList();
+        if (!identityList || !SetRelicIdentity(identityList, a_object->formID, a_uniqueID)) {
+            FreeExtraDataList(identityList);
+            return false;
+        }
+        entry->AddExtraList(identityList);
+        return true;
+    }
+
 /*
     inline RE::ExtraDataList* DeepCopyExtraDataList(const RE::ExtraDataList* a_xListToCopy)
     {
@@ -534,14 +648,32 @@ namespace ExtraDataUtil //  huge thanks to D7ry
     {
         return a_refr ? &a_refr->extraList : nullptr;
     }
-    [[nodiscard]] inline static RE::ExtraDataList* FindBaseExtraList(RE::Actor* a_actor, RE::TESBoundObject* a_object)
+    [[nodiscard]] inline static RE::ExtraDataList* FindBaseExtraList(RE::Actor* a_actor, RE::TESBoundObject* a_object, const bool a_initiateIfNotExists = false)
     {
         auto entry = GetInventoryEntry(a_actor, a_object);
-        if (!entry || !entry->extraLists) return nullptr;
-        for (auto* xList : *entry->extraLists) {
-            if (xList && !IsWornList(xList)) {
-                return xList;
+        if (!entry) return nullptr;
+        RE::ExtraDataList* baseList = nullptr;
+        std::uint32_t baseCount = 0u;
+        bool hasWornList = false;
+        if (entry->extraLists) {
+            for (auto* xList : *entry->extraLists) {
+                if (!xList)
+                    continue;
+                if (IsWornList(xList)) {
+                    hasWornList = true;
+                    continue;
+                }
+                baseList = xList;
+                ++baseCount;
             }
+        }
+        if (!hasWornList && baseCount == 1u)
+            return baseList;
+        if (a_initiateIfNotExists && baseCount == 0u && entry->countDelta == 1 && (!entry->extraLists || entry->extraLists->empty())) {
+            auto fresh = CreateExtraDataList();
+            if (fresh)
+                entry->AddExtraList(fresh);
+            return fresh;
         }
         return nullptr;
     }
@@ -556,18 +688,6 @@ namespace ExtraDataUtil //  huge thanks to D7ry
         }
         return nullptr;
     }
-    [[nodiscard]] inline static RE::ExtraDataList* FindIdentityExtraList(RE::Actor* a_actor, RE::TESBoundObject* a_object, const bool a_isLeft)
-    {
-        if (auto xList = FindWornExtraList(a_actor, a_object, a_isLeft))
-            return xList;
-        auto entry = GetInventoryEntry(a_actor, a_object);
-        if (!entry || !entry->extraLists) return nullptr;
-        for (auto* xList : *entry->extraLists) {
-            if (xList) return xList;
-        }
-        return nullptr;
-    }
-
     inline void TransferExtraDataList(RE::ExtraDataList* a_source, RE::ExtraDataList* a_destination)
     {
         if (!a_source || !a_destination || a_source == a_destination) return;
@@ -579,6 +699,91 @@ namespace ExtraDataUtil //  huge thanks to D7ry
             if (!a_source->Remove(type, xData)) continue;
             xData->next = nullptr;
             a_destination->Add(xData);
+        }
+    }
+    inline void CopyWeaponEffectsToProjectile(RE::Actor* a_actor, RE::TESBoundObject* a_object, RE::Projectile* a_projectile)
+    {
+        auto entry = GetInventoryEntry(a_actor, a_object);
+        auto destination = GetReferenceExtraList(a_projectile);
+        if (!entry || !entry->extraLists || !destination)
+            return;
+
+        auto identityList = FindExtraListWithUniqueID(a_actor, a_object);
+        bool copiedEnchantment = false;
+        bool copiedCharge = false;
+        bool copiedPoison = false;
+
+        auto copyEffects = [&](RE::ExtraDataList* a_source) {
+            if (!a_source)
+                return;
+
+            if (!copiedEnchantment) {
+                if (auto source = a_source->GetByType<RE::ExtraEnchantment>()) {
+                    auto target = destination->GetByType<RE::ExtraEnchantment>();
+                    if (!target) {
+                        target = RE::BSExtraData::Create<RE::ExtraEnchantment>();
+                        if (target)
+                            destination->Add(target);
+                    }
+                    if (target) {
+                        target->enchantment = source->enchantment;
+                        target->charge = source->charge;
+                        target->removeOnUnequip = source->removeOnUnequip;
+                        copiedEnchantment = true;
+                    }
+                }
+            }
+            if (!copiedCharge) {
+                if (auto source = a_source->GetByType<RE::ExtraCharge>()) {
+                    auto target = destination->GetByType<RE::ExtraCharge>();
+                    if (!target) {
+                        target = RE::BSExtraData::Create<RE::ExtraCharge>();
+                        if (target)
+                            destination->Add(target);
+                    }
+                    if (target) {
+                        target->charge = source->charge;
+                        copiedCharge = true;
+                    }
+                }
+            }
+            if (!copiedPoison) {
+                if (auto source = a_source->GetByType<RE::ExtraPoison>()) {
+                    auto target = destination->GetByType<RE::ExtraPoison>();
+                    if (!target) {
+                        target = RE::BSExtraData::Create<RE::ExtraPoison>();
+                        if (target)
+                            destination->Add(target);
+                    }
+                    if (target) {
+                        target->poison = source->poison;
+                        target->count = source->count;
+                        copiedPoison = true;
+                    }
+                }
+            }
+        };
+
+        copyEffects(identityList);
+        for (auto* xList : *entry->extraLists) {
+            if (xList != identityList && (!copiedEnchantment || !copiedCharge || !copiedPoison))
+                copyEffects(xList);
+        }
+
+        float equippedCharge = 0.f;
+        if (a_actor->GetEquippedObject(false) == a_object) {
+            if (auto values = a_actor->AsActorValueOwner())
+                equippedCharge = values->GetActorValue(RE::ActorValue::kRightItemCharge);
+        }
+        if (equippedCharge > 0.f) {
+            auto target = destination->GetByType<RE::ExtraCharge>();
+            if (!target) {
+                target = RE::BSExtraData::Create<RE::ExtraCharge>();
+                if (target)
+                    destination->Add(target);
+            }
+            if (target)
+                target->charge = std::max(target->charge, equippedCharge);
         }
     }
 
@@ -1405,9 +1610,9 @@ namespace ObjectUtil
         float radius;
     };
 
-    struct Node
+    namespace Node
     {
-        [[nodiscard]] static RE::bhkRigidBody* GetRigidBody(const RE::NiAVObject* a_object)
+        [[nodiscard]] inline static RE::bhkRigidBody* GetRigidBody(const RE::NiAVObject* a_object)
         {
             if (!a_object) return nullptr;
 
@@ -1416,20 +1621,13 @@ namespace ObjectUtil
             }
             return nullptr;
         }
-        static void ReplaceRigidBody(const RE::NiAVObject* a_object, const RE::bhkRigidBody* a_rigidBody)
+        inline static void ReplaceRigidBody(const RE::NiAVObject* a_object, const RE::bhkRigidBody* a_rigidBody)
         {
             if (auto rigidBody = GetRigidBody(a_object); rigidBody && a_rigidBody) {
                 *rigidBody = *a_rigidBody;
             }
         }
-        static void RemoveCollisionObject(RE::NiAVObject* a_object)
-        {
-            if (a_object) {
-                DisableCollision(a_object);
-                a_object->collisionObject.reset();
-            }
-        }
-        static void DisableCollision(RE::NiAVObject* a_object)
+        inline static void DisableCollision(RE::NiAVObject* a_object)
         {
             if (a_object) {
                 a_object->RemoveExtraData("BSX");
@@ -1438,14 +1636,21 @@ namespace ObjectUtil
                     a_object->GetCollisionObject()->flags.reset(RE::bhkCollisionObject::Flag::kActive);
             }
         }
-        static void ReplaceCollisionObject(RE::NiAVObject* a_object, RE::NiPointer<RE::NiCollisionObject>& a_collisionObject)
+        inline static void RemoveCollisionObject(RE::NiAVObject* a_object)
+        {
+            if (a_object) {
+                DisableCollision(a_object);
+                a_object->collisionObject.reset();
+            }
+        }
+        inline static void ReplaceCollisionObject(RE::NiAVObject* a_object, RE::NiPointer<RE::NiCollisionObject>& a_collisionObject)
         {
             if (a_object) {
                 if (a_object->GetCollisionObject())
                     a_object->collisionObject = a_collisionObject;
             }
         }
-        static bool ToggleMeshCollision(RE::NiAVObject* root, RE::bhkWorld* world, bool collisionState)
+        [[nodiscard]] inline static bool ToggleMeshCollision(RE::NiAVObject* root, RE::bhkWorld* world, bool collisionState)
         {
             constexpr auto no_collision_flag = static_cast<std::uint32_t>(RE::CFilter::Flags::kNoCollision);
             if (root && world) {
@@ -1470,21 +1675,20 @@ namespace ObjectUtil
             }
             return true;
         }
-        [[nodiscard]] static RE::NiPoint3 GetVelocity(RE::NiAVObject* a_object, const float a_delta) noexcept
+        [[nodiscard]] inline static RE::NiPoint3 GetVelocity(RE::NiAVObject* a_object, const float a_delta) noexcept
         {
             return a_object
                 ? (a_object->world.translate - a_object->previousWorld.translate) / a_delta
                 : RE::NiPoint3();
         }
-        [[nodiscard]] static float GetLength(RE::NiAVObject* a_node) noexcept
+        [[nodiscard]] inline static float GetLength(RE::NiAVObject* a_node) noexcept
         {
             float length = 0.f;
             if (a_node) {
                 length = a_node->worldBound.radius;
             } return length;
         }
-
-        [[nodiscard]] static RE::NiTransform GetLocalTransform(RE::NiAVObject* a_node, const RE::NiTransform& a_worldTransform, bool a_bUseOldParentTransform = false) noexcept
+        [[nodiscard]] inline static RE::NiTransform GetLocalTransform(RE::NiAVObject* a_node, const RE::NiTransform& a_worldTransform, bool a_bUseOldParentTransform = false) noexcept
         {
             RE::NiPointer<RE::NiNode> parent(a_node->parent);
             if (parent) {
@@ -1493,8 +1697,7 @@ namespace ObjectUtil
             }
             return a_worldTransform;
         }
-
-        static void UpdateNodeTransformLocal(RE::NiAVObject* node, const RE::NiTransform& world) noexcept
+        inline static void UpdateNodeTransformLocal(RE::NiAVObject* node, const RE::NiTransform& world) noexcept
         {
             if (!node || !node->parent)
                 return;
@@ -1503,7 +1706,6 @@ namespace ObjectUtil
 
             node->local = invParent * world;
         }
-
         [[nodiscard]] inline static RE::bhkRigidBody* GetBHKRigidBody(const RE::NiAVObject* a_object, const bool a_checkParents = false)
         {
             if (!a_object)
@@ -1552,7 +1754,7 @@ namespace ObjectUtil
 
             return nullptr;
         }
-        static bool GetCapsuleParams(RE::NiAVObject* a_object, Capsule& a_outCapsule, const bool a_checkParents = false)
+        [[nodiscard]] inline static bool GetCapsuleParams(RE::NiAVObject* a_object, Capsule& a_outCapsule, const bool a_checkParents = false)
         {
             if (a_checkParents) {
                 if (auto hkpRigidBody = GetHKPRigidBody(a_object)) {
@@ -1717,18 +1919,19 @@ namespace ObjectUtil
                 a_this->SetGraphVariableBool("Skip3DLoading", a_skip3DLoading);
             }
         }
-        static void ResetEquipAnimationAfter(int a_delayMS, RE::Actor* a_actor = RE::PlayerCharacter::GetSingleton(), const bool a_useThread = true)
+        static void ResetEquipAnimationAfter(int a_delayMS, RE::Actor* a_actor = RE::PlayerCharacter::GetSingleton(), const bool a_useThread = false)
         {
-            if (a_delayMS == 0) {SkipEquipAnimation(a_actor, _skipEquipAnim, _load3Ddelay, _skipLoad3D); return;}
+            if (!a_actor) return;
+            if (a_delayMS <= 0) {SkipEquipAnimation(a_actor, _skipEquipAnim, _load3Ddelay, _skipLoad3D); return;}
             if (a_delayMS < (int)(*g_deltaTimeRealTime * 2.f * 1000.f)) a_delayMS = (int)(*g_deltaTimeRealTime * 2.f * 1000.f);
             if (a_useThread) {
-                std::jthread DisableEquipAnim([=]() {
+                std::thread DisableEquipAnim([a_delayMS, a_actor]() {
                     std::this_thread::sleep_for(std::chrono::milliseconds(a_delayMS));
                     SkipEquipAnimation(a_actor, _skipEquipAnim, _load3Ddelay, _skipLoad3D);
                 });
                 DisableEquipAnim.detach();
             } else {
-                AsyncUtil::TaskManager::GetSingleton().AddDelayedTask(a_delayMS / 1000, [a_actor]() {
+                AsyncUtil::TaskManager::GetSingleton().AddDelayedTask((float)a_delayMS / 1000.f, [a_actor]() {
                     SkipEquipAnimation(a_actor, _skipEquipAnim, _load3Ddelay, _skipLoad3D);
                 });
             }
@@ -2011,22 +2214,30 @@ namespace ObjectUtil
                 a_actor->AsActorValueOwner()->SetActorValue(av, charge);
             }
         }
-        static void ChargeInventoryWeapon(RE::Actor* a_actor, RE::TESBoundObject* a_weap, const uint16_t  a_charge)
+        static void ChargeInventoryWeapon(RE::Actor* a_actor, RE::TESBoundObject* a_weap, const float a_charge)
         {
-            if (a_actor) {
-                auto invChanges = a_actor->GetInventoryChanges();
+            if (!a_actor || !a_weap) return;
+
+            const auto actorHandle = a_actor->GetHandle();
+            const auto weaponFormID = a_weap->formID;
+            AsyncUtil::TaskManager::GetSingleton().AddDelayedTask(0.f, [actorHandle, weaponFormID, a_charge]() {
+                auto actor = actorHandle.get().get();
+                auto weaponForm = RE::TESForm::LookupByID(weaponFormID);
+                auto weapon = weaponForm ? weaponForm->As<RE::TESBoundObject>() : nullptr;
+                if (!actor || !weapon) return;
+
+                auto invChanges = actor->GetInventoryChanges();
                 if (auto entries = invChanges ? invChanges->entryList : nullptr; entries && !entries->empty())
                     for (auto entry : *entries) {
-                        if (entry && entry->object && entry->object->IsWeapon() && entry->object == a_weap) {
+                        if (entry && entry->object == weapon && entry->object->IsWeapon())
                             ChargeWeapon(entry, a_charge);
-                        }
                     }
-            }
+            });
         }
-        static void ChargeWeapon(RE::InventoryEntryData* a_eData, const uint16_t  a_charge)
+        static void ChargeWeapon(RE::InventoryEntryData* a_eData, const float a_charge)
         {
             if (a_eData && a_eData->extraLists && !a_eData->extraLists->empty()) {
-                uint16_t maxCharge = 0u;
+                float maxCharge = 0.f;
                 auto xList = a_eData->extraLists;
                 if (a_eData->object && a_eData->object->As<RE::TESObjectWEAP>()) {
                     maxCharge = a_eData->object->As<RE::TESObjectWEAP>()->amountofEnchantment;
@@ -2156,13 +2367,18 @@ namespace ObjectUtil
         {
             RE::EnchantmentItem* formEnch = nullptr;
             RE::EnchantmentItem* ench = nullptr;
-            if (a_actor) {
-                auto invChanges = a_actor->GetInventoryChanges();
-                auto entries = invChanges->entryList;
-                for (auto entry : *entries) {
-                    if (entry && entry->object && entry->object->IsWeapon() && entry->object == a_boundObj) {
-                        if (auto eForm = entry->object->As<RE::TESEnchantableForm>(); eForm) formEnch = eForm->formEnchanting;
-                        if (auto xList = ExtraDataUtil::FindBaseExtraList(a_actor, entry->object)) ench = GetEnchantment(xList);
+            auto entry = ExtraDataUtil::GetInventoryEntry(a_actor, a_boundObj);
+            if (entry && entry->object && entry->object->IsWeapon()) {
+                if (auto eForm = entry->object->As<RE::TESEnchantableForm>())
+                    formEnch = eForm->formEnchanting;
+
+                if (auto identityList = ExtraDataUtil::FindExtraListWithUniqueID(a_actor, entry->object))
+                    ench = GetEnchantment(identityList);
+
+                if (!ench && entry->extraLists) {
+                    for (auto* xList : *entry->extraLists) {
+                        if (ench = GetEnchantment(xList); ench)
+                            break;
                     }
                 }
             }
@@ -2181,17 +2397,24 @@ namespace ObjectUtil
         }
         static float GetInventoryItemCharge(RE::Actor* a_actor, RE::TESBoundObject* a_boundObj)
         {
-            float charge = 0.f;
-            if (a_actor) {
-                auto invChanges = a_actor->GetInventoryChanges();
-                auto entries = invChanges->entryList;
-                for (auto entry : *entries) {
-                    if (entry && entry->object && entry->object == a_boundObj) {
-                        if (auto xList = ExtraDataUtil::FindBaseExtraList(a_actor, entry->object)) charge = GetEnchantmentCharge(xList);
-                    }
-                }
+            auto entry = ExtraDataUtil::GetInventoryEntry(a_actor, a_boundObj);
+            if (!entry || !entry->extraLists)
+                return 0.f;
+
+            if (auto identityList = ExtraDataUtil::FindExtraListWithUniqueID(a_actor, entry->object)) {
+                if (const float charge = GetEnchantmentCharge(identityList); charge > 0.f)
+                    return charge;
+                if (auto enchantment = GetExtraEnchantment(identityList); enchantment && enchantment->charge > 0.f)
+                    return enchantment->charge;
             }
-            return charge;
+
+            for (auto* xList : *entry->extraLists) {
+                if (const float charge = GetEnchantmentCharge(xList); charge > 0.f)
+                    return charge;
+                if (auto enchantment = GetExtraEnchantment(xList); enchantment && enchantment->charge > 0.f)
+                    return enchantment->charge;
+            }
+            return 0.f;
         }
         static float GetEquippedWeaponCharge(RE::Actor* a_actor, const bool a_isLeft = false)
         {
