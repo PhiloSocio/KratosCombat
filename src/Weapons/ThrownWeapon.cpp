@@ -125,14 +125,16 @@ bool ThrownWeapon::InitiateTransform() noexcept
 }
 bool ThrownWeapon::PrepareWeaponModel(RE::NiAVObject* a_sourceModel) noexcept
 {
-    if (!a_sourceModel)
-        a_sourceModel = weapon.GetCachedWeaponModel().get();
-    if (!a_sourceModel)
+    const auto sourceModel = a_sourceModel ? a_sourceModel : weapon.GetCachedWeaponModel().get();
+    if (!sourceModel) {
+        spdlog::debug("{} cannot prepare its projectile model: no source or cached weapon model", weap ? weap->GetFullName() : "unknown weapon");
         return false;
+    }
 
-    auto copyWeaponModel = a_sourceModel->Clone();
+    auto copyWeaponModel = sourceModel->Clone();
     auto copyWeaponModelNode = copyWeaponModel ? copyWeaponModel->AsNode() : nullptr;
-    if (!copyWeaponModelNode) {
+    if (!copyWeaponModelNode || copyWeaponModelNode->GetChildren().empty()) {
+        spdlog::debug("{} cannot prepare its projectile model: clone is invalid or empty (source {:p}, clone {:p})", weap ? weap->GetFullName() : "unknown weapon", static_cast<const void*>(sourceModel), static_cast<const void*>(copyWeaponModel));
         weaponModelSterilizedCopy.reset();
         return false;
     }
@@ -142,6 +144,7 @@ bool ThrownWeapon::PrepareWeaponModel(RE::NiAVObject* a_sourceModel) noexcept
 
     _modelInitiated = false;
     _modelInitWarned = false;
+    spdlog::debug("{} prepared its projectile model from {:p}", weap ? weap->GetFullName() : "unknown weapon", static_cast<const void*>(sourceModel));
     return true;
 }
 void ThrownWeapon::InitiateModel() noexcept
@@ -329,7 +332,6 @@ void ThrownWeapon::FadeTrail()
     if (projectile && projState == ProjectileState::kHavok && replacedProjectileModel) {
         auto velocity = ObjectUtil::Node::GetVelocity(replacedProjectileModel.get(), *g_deltaTime);
         auto speed = velocity.Length();
-        spdlog::debug("projectile trail fading... current speed: {}", speed);
         if (speed != 0.f && speed < 669.f) {
             RemoveTrail();
             trailRemoveUpdate.Done();
@@ -427,6 +429,11 @@ bool ThrownWeapon::Throw(Thrower* a_thrower, const RotationType a_rotationType, 
         projectileRotation = useSnapshot
             ? RE::Projectile::ProjectileRot(throwSnapshot->aimAngle, throwSnapshot->aimHeading)
             : RE::Projectile::ProjectileRot(throwerActor->GetAimAngle(), throwerActor->GetAimHeading());
+        if (!throwerActor->IsPlayerRef()) {
+            const auto accuracyCoefficient = std::max(thrower->GetAccuracyFactor(), 1.f);
+            projectileRotation.x += MathUtil::Angle::DegreeToRadian((1.69f / accuracyCoefficient) * MathUtil::Algebra::GenerateRandomFloat(-1.69f, 1.69f));
+            projectileRotation.z += MathUtil::Angle::DegreeToRadian((1.69f / accuracyCoefficient) * MathUtil::Algebra::GenerateRandomFloat(-1.69f, 1.69f));
+        }
     }
     auto throwDir = Algebra::PitchYawToVector(projectileRotation);
     throwDir.Unitize();
@@ -506,6 +513,8 @@ bool ThrownWeapon::Throw(Thrower* a_thrower, const RotationType a_rotationType, 
         //    }
             if (!PrepareWeaponModel(weaponBone))
                 spdlog::error("{} weapon model could not be cloned for throwing", weap->GetFullName());
+            else
+                (void)weapon.CacheWeaponModel(weaponBone);
         } else if (replacedProjectileModel) {
             weaponModelSterilizedCopy = std::move(replacedProjectileModel);
             if (weaponModelSterilizedCopy->parent) {
@@ -523,56 +532,10 @@ bool ThrownWeapon::Throw(Thrower* a_thrower, const RotationType a_rotationType, 
         if (GetThrowState() != ThrowState::kThrowable) return true;
 
         SetThrowState(ThrowState::kThrown);
-    //    RE::ObjectRefHandle handle;
-    //    weapon.droppedWeaponKeep = RE::TESObjectREFR::CreateReference(handle, RE::FormType::Container, false);
-    //    weapon.droppedWeaponKeep.get().get()->SetObjectReference(WeaponThrowing::ThrowableWeaponContainer);
-//        WeaponThrowing::ThrowableWeaponContainer->SetModel(weap->GetModel());
-        auto assets = Assets::GetSingleton();
-        if (!weapon.droppedWeaponKeep.get().get()) {
-            if (auto containerRef = throwerActor->PlaceObjectAtMe(assets->ThrowableWeaponContainer, true).get(); containerRef) {
-                weapon.droppedWeaponKeep = containerRef->CreateRefHandle();
-                weapon.droppedWeaponKeep.get()->inGameFormFlags.set(RE::TESForm::InGameFormFlag::kForcedPersistent);
-                if (!weapon.droppedWeaponKeep.get()->IsDisabled())
-                    weapon.droppedWeaponKeep.get()->Disable();
-            }
-        }
-        if (auto container = weapon.droppedWeaponKeep.get().get()) {
-            ObjectUtil::Actor::UnEquipItem(throwerActor, false, false, false, true, true, true);
-            ObjectUtil::Actor::ResetEquipAnimationAfter(100, throwerActor);
 
-            auto xDataList = ExtraDataUtil::FindBaseExtraList(throwerActor, weap);
-            const auto relicUniqueID = static_cast<std::uint16_t>(weapon.relicIdentity & 0xFFFFu);
-            if (xDataList && relicUniqueID != 0u && !ExtraDataUtil::IsWornList(xDataList)) {
-                if (!ExtraDataUtil::SetRelicIdentity(xDataList, weap->formID, relicUniqueID))
-                    spdlog::warn("Throw: {} identity {:04X} could not be stamped onto its inventory list", weap->GetFullName(), relicUniqueID);
-            }
-            if (!xDataList)
-                spdlog::warn("Throw: {} has no transferable extra list; the engine will remove the item by form", weap->GetFullName());
+        TransferToWeaponContainer(throwerActor);
 
-        //    if (auto projXList = ExtraDataUtil::GetReferenceExtraList(projectile); projXList && xDataList) {
-        //        if (auto xListCopy = ExtraDataUtil::DeepCopyExtraDataList(xDataList); xListCopy) {
-        //            ExtraDataUtil::TransferExtraDataList(xListCopy, projXList);
-        //            ExtraDataUtil::FreeExtraDataList(xListCopy);
-        //        }
-        //    }
-
-            currentReference = nullptr;
-            throwerActor->RemoveItem(weap, 1, RE::ITEM_REMOVE_REASON::kStoreInContainer, xDataList, container);
-            if (relicUniqueID != 0u && ExtraDataUtil::GetInventoryEntry(container, weap)
-                && !ExtraDataUtil::EnsureInventoryIdentity(container, weap, relicUniqueID))
-                spdlog::warn("Throw: {} identity {:04X} could not be verified in the stored-weapon container", weap->GetFullName(), relicUniqueID);
-        //    currentReference = throwerActor->DropObject(weap, xDataList, 1, nullptr, nullptr).get().get();
-
-        //    currentReference->extraList.RemoveByType(RE::ExtraDataType::kHotkey);
-
-            throwerParent->SetRightHandRelic(nullptr);
-            weapon.isEquipped = false;
-            weapon.SetWielder(nullptr);
-
-            result = true;
-        } else {
-            spdlog::error("can't found container 0x1D13C from Skyrim.esm to store the weapon!");
-        }
+        result = true;
     } else {
         spdlog::error("can't create the projectile for the weapon! try with other weapons, then reinstall the mod if you can't throw any weapon.");
     }
@@ -582,6 +545,53 @@ bool ThrownWeapon::Throw(Thrower* a_thrower, const RotationType a_rotationType, 
     }
 
     return result;
+}
+
+void ThrownWeapon::TransferToWeaponContainer(RE::Actor* a_actor)
+{
+    if (!a_actor || !weap || !throwerParent || !throwerParent->IsValid())
+        return;
+
+    auto container = weapon.EnsureWeaponContainer(a_actor);
+    if (!container)
+        return;
+
+    const auto uniqueID = static_cast<std::uint16_t>(weapon.relicIdentity & 0xFFFFu);
+    if (!ExtraDataUtil::StampWornIdentity(a_actor, weap, uniqueID))
+        spdlog::debug("{} has no worn extra list to stamp for {}", weap->GetFullName(), a_actor->GetName());
+    ObjectUtil::Actor::UnEquipItem(a_actor, false, false, false, true, true, true);
+    ObjectUtil::Actor::ResetEquipAnimationAfter(100, a_actor);
+    auto transferList = ExtraDataUtil::FindTransferExtraList(a_actor, weap, uniqueID);
+    if (transferList && ExtraDataUtil::GetUniqueIDFromExtraList(transferList, std::nullopt) != uniqueID)
+        transferList = nullptr;
+    if (!transferList && uniqueID != 0u && ExtraDataUtil::EnsureInventoryIdentity(a_actor, weap, uniqueID))
+        transferList = ExtraDataUtil::FindTransferExtraList(a_actor, weap, uniqueID);
+    if (!transferList || uniqueID == 0u || ExtraDataUtil::GetUniqueIDFromExtraList(transferList, std::nullopt) != uniqueID) {
+        spdlog::error("{} throw inventory transfer aborted: instance {:04X} has no exact source extra list in {}'s inventory", weap->GetFullName(), uniqueID, a_actor->GetName());
+        return;
+    }
+    spdlog::debug("{} is entering its stored-weapon container with instance {:04X} from extra list {:p}", weap->GetFullName(), uniqueID, static_cast<void*>(transferList));
+    a_actor->RemoveItem(weap, 1, RE::ITEM_REMOVE_REASON::kStoreInContainer, transferList, container);
+
+    auto containerEntry = ExtraDataUtil::GetInventoryEntry(container, weap);
+    if (!containerEntry) {
+        spdlog::error("{} could not be moved to its stored-weapon container after throwing", weap->GetFullName());
+        return;
+    }
+
+    if (!ExtraDataUtil::EnsureTransferInventoryIdentity(container, weap, uniqueID)) {
+        spdlog::error("{} identity {:04X} could not be repaired in the stored-weapon container", weap->GetFullName(), uniqueID);
+        return;
+    }
+    auto storedList = ExtraDataUtil::FindTransferExtraList(container, weap, uniqueID);
+    if (!storedList || ExtraDataUtil::GetUniqueIDFromExtraList(storedList, std::nullopt) != uniqueID) {
+        spdlog::error("{} throw inventory transfer failed: instance {:04X} was not preserved in its stored-weapon container", weap->GetFullName(), uniqueID);
+        return;
+    }
+
+    throwerParent->SetRightHandRelic(nullptr);
+    weapon.SetCurrentReference(nullptr);
+    weapon.SetWielder(nullptr);
 }
 
 void ThrownWeapon::UpdateProjectile(RE::Projectile* a_this, float a_delta)

@@ -69,10 +69,21 @@ float Thrower::GetChargeMultiplier() const noexcept
 {
     return 1.f + maxEffectiveChargeDuration * _chargeDuration / (maxChargeDuration * maxChargeDuration);
 }
+float Thrower::GetAccuracyFactor() noexcept
+{
+    if (parent && parent->IsValid()) {
+        if (auto callerAVO = parent->GetActor() ? parent->GetActor()->AsActorValueOwner() : nullptr) {
+            archeryLevel = callerAVO->GetActorValue(RE::ActorValue::kArchery);
+        }
+    }
+    return archeryLevel;
+}
 
 void Thrower::ThrowWeapon(const RotationType a_rotationType, const ThrowType a_throwType, const std::optional<ThrowSnapshot>& a_snapshot)
 {
     _throwSnapshot = a_snapshot;
+    if (_throwSnapshot)
+        parent->OverrideThrowAim(*_throwSnapshot);
     auto rRelic = parent->GetRightHandRelic();
     if (auto thrownWeapon = rRelic ? rRelic->As<ThrowableRelicWeapon>() : nullptr) {
         if(const bool success = thrownWeapon->Throw(this, a_rotationType, std::nullopt, std::nullopt, a_throwType, _isCharging ? _chargeDuration : 0.f); success) {

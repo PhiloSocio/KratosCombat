@@ -20,6 +20,9 @@ public:
     void BeforeDamage(RE::Actor* a_target, RE::HitData& a_this);
     void BeforeDamage(RE::Projectile* a_projectile, const bool a_isVictim);
     virtual void OnThrownRelicHit(ThrownWeapon& a_weapon, RE::Actor* a_victim) {}
+    virtual void OverrideThrowAim(ThrowSnapshot& a_snapshot) const {}
+    virtual void LateUpdate() {}
+    void SyncRelicGraphState();
 
     virtual void Update(float a_delta);
     virtual void DoAction(const ActionType a_action);  // Dispatcher: BaseActor owns the action flow
@@ -117,6 +120,12 @@ public:
     void RestoreRageDirect(const float a_value, const bool a_justRestore);
     void SetRageType(RageType a_rageType);
     bool IsCanRage();
+
+    void AimStart();
+    void AimStop(const bool a_fromAnimEvent = false, const bool a_forced = false);
+    [[nodiscard]] bool IsAiming() const;
+    [[nodiscard]] bool IsWantAim() const;
+    void SetWantAim(const bool a_wantAim);
 
 protected:
 friend class Rager;

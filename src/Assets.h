@@ -70,7 +70,6 @@ public:
 
     struct SpellID {
         //  button spell effect ID's
-        RE::FormID aim;
         RE::FormID call;
         RE::FormID runic;
         RE::FormID finisher;
@@ -103,13 +102,11 @@ public:
     RE::EffectSetting*  EffectLeviChargeCD      = nullptr;
     RE::EffectSetting*  EffectMjolnirChargeCD   = nullptr;
 
-    RE::SpellItem*      SpellAimButton      = nullptr;
     RE::SpellItem*      SpellAxeCallButton  = nullptr;
     RE::SpellItem*      SpellRunicButton    = nullptr;
     RE::SpellItem*      SpellFinisherButton = nullptr;
     RE::SpellItem*      SpellMidDistButton  = nullptr;
     RE::SpellItem*      SpellLongDistButton = nullptr;
-    RE::EffectSetting*  EffectAimButton     = nullptr;
     RE::EffectSetting*  EffectAxeCallButton = nullptr;
     RE::EffectSetting*  EffRunicButton      = nullptr;
     RE::EffectSetting*  EffFinisherButton   = nullptr;

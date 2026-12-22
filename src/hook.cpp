@@ -1016,6 +1016,19 @@ void NPCHook::Update(RE::Actor* a_this, const float a_delta)
     _Update(a_this, a_delta);
 }
 
+void NPCHook::CharacterUpdate(RE::Actor* a_this, const float a_delta)
+{
+#ifdef KRATOS_COMBAT_3
+    RelicManager::GetSingleton()->UpdateNPC(a_this, a_delta);
+#endif
+
+    _CharacterUpdate(a_this, a_delta);
+
+#ifdef KRATOS_COMBAT_3
+    RelicManager::GetSingleton()->LateUpdateNPC(a_this);
+#endif
+}
+
 
 EventChecker PlayerHook::PlayerProcessEvent(BSTEventSink<BSAnimationGraphEvent>* a_this, const BSAnimationGraphEvent* a_event, BSTEventSource<BSAnimationGraphEvent>* a_source)
 {

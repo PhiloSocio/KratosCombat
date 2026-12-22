@@ -180,6 +180,8 @@ public:
     ThrowState throwState = ThrowState::kNone;
 
 protected:
+    void TransferToWeaponContainer(RE::Actor* a_actor);
+
     bool _transformInitiated = false;
     bool _collisionInitiated = false;
     bool _modelInitiated = false;

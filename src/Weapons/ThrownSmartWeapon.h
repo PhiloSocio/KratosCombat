@@ -92,10 +92,13 @@ public:
     RecentHitList<RE::ObjectRefHandle> lastHitForms;
     RE::NiPointer<RE::NiNode> stuckedBone;
     RE::ActorHandle stuckedActor;
+    RE::FormID stuckedCellID = 0u;
+    RE::FormID recallSourceCellID = 0u;
     bool resetStateOnUpdate = false;
 
 private:
     static void ProcessQueuedCatch(std::uint64_t a_relicIdentity, RE::ProjectileHandle a_projectileHandle, std::uint32_t a_attempt = 0u);
+    [[nodiscard]] bool HoldsWeapon(RE::TESObjectREFR* a_container) const;
 
     SmartRelicWeapon& smartWeapon;
     std::uint64_t delayedCallTaskID = 0u;

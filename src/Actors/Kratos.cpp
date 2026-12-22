@@ -4,6 +4,7 @@
 #include "Capabilities/Charger.h"
 #include "Capabilities/Caller.h"
 #include "Capabilities/Rager.h"
+#include "Capabilities/Aimer.h"
 
 Kratos::Kratos(RE::ActorHandle a_actorHandle) :
     BaseActor(a_actorHandle),
@@ -13,11 +14,22 @@ Kratos::Kratos(RE::ActorHandle a_actorHandle) :
     AddCapability(std::make_unique<Charger>());
     AddCapability(std::make_unique<Caller>());
     AddCapability(std::make_unique<Rager>());
+    AddCapability(std::make_unique<Aimer>());
 }
 
 void Kratos::OnThrownRelicHit(ThrownWeapon& a_weapon, RE::Actor* a_victim)
 {
     ai.OnThrownRelicHit(a_weapon, a_victim);
+}
+
+void Kratos::OverrideThrowAim(ThrowSnapshot& a_snapshot) const
+{
+    ai.ApplyThrowAim(a_snapshot);
+}
+
+void Kratos::LateUpdate()
+{
+    ai.FaceTarget();
 }
 
 void Kratos::Update(float a_delta)
@@ -28,39 +40,4 @@ void Kratos::Update(float a_delta)
             capability->Update(a_delta);
         }
     }
-}
-void Kratos::DoAction(const ActionType a_action)
-{
-    if (IsValid())
-        switch (a_action)
-        {
-        case ActionType::kRage:
-            if (auto rageCap = GetCapabilityAs<Rager>()) {
-                rageCap->HandleAction(ActionType::kRage);
-            }
-            break;
-        case ActionType::kWeaponCharge:
-            if (auto chargerCap = GetCapabilityAs<Charger>()) {
-                chargerCap->HandleAction(ActionType::kWeaponCharge);
-            }
-            break;
-        case ActionType::kSpecialIdle:
-            if (!IsInRage()) {
-                GetActor()->SetGraphVariableInt("iKratosActionType", (uint8_t)ActionType::kSpecialIdle);
-                GetActor()->NotifyAnimationGraph("DoKratosAction");
-            }
-            break;
-        case ActionType::kWeaponCall:
-            if (!IsInRage() && !GetRightHandRelic()) {
-                if (auto callerCap = GetCapabilityAs<Caller>()) {
-                    callerCap->HandleAction(ActionType::kWeaponCall);
-                }
-            } else if (IsInRage()) {
-                //  todo
-            }
-            break;
-
-        default:
-            break;
-        }
 }

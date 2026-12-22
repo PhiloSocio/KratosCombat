@@ -122,18 +122,23 @@ bool ThrowableRelicWeapon::Initialize()
 }
 bool ThrowableRelicWeapon::CacheWeaponModel(RE::NiAVObject* a_sourceModel) noexcept
 {
-    if (!a_sourceModel)
+    if (!a_sourceModel) {
+        spdlog::debug("{} cannot cache its weapon model: weapon bone is unavailable", weap ? weap->GetFullName() : "unknown weapon");
         return false;
+    }
     if (weaponModel)
         return true;
 
     auto modelObject = a_sourceModel->Clone();
     auto modelNode = modelObject ? modelObject->AsNode() : nullptr;
-    if (!modelNode || modelNode->GetChildren().empty())
+    if (!modelNode || modelNode->GetChildren().empty()) {
+        spdlog::debug("{} cannot cache its weapon model: cloned node is invalid or empty (source {:p}, clone {:p})", weap ? weap->GetFullName() : "unknown weapon", static_cast<const void*>(a_sourceModel), static_cast<const void*>(modelObject));
         return false;
+    }
 
     weaponModel.reset(modelNode);
     weaponModel->local = RE::NiTransform();
+    spdlog::debug("{} cached its weapon model from {:p}", weap ? weap->GetFullName() : "unknown weapon", static_cast<const void*>(a_sourceModel));
     return true;
 }
 std::unique_ptr<ThrownWeapon> ThrowableRelicWeapon::CreateThrownWeapon()
@@ -497,8 +502,11 @@ void ThrowableRelicWeapon::OnEquip(BaseActor* a_actor)
     RelicWeapon::OnEquip(a_actor);
     if (a_actor && a_actor->IsValid()) {
         auto actor = a_actor->GetActor();
-        if (actor && actor->GetEquippedObject(false) == weap)
-            static_cast<void>(CacheWeaponModel(a_actor->GetWeaponBone()));
+        if (actor && actor->GetEquippedObject(false) == weap) {
+            const auto weaponBone = a_actor->GetWeaponBone();
+            const auto cached = CacheWeaponModel(weaponBone);
+            spdlog::debug("{} equip model cache for {}: {}, weapon bone {:p}", weap->GetFullName(), actor->GetName(), cached, static_cast<const void*>(weaponBone));
+        }
         for (auto& [projectile, runtime] : thrownWeapons) {
             if (!runtime) continue;
             if (runtime->GetThrowState() != ThrowState::kArrived) {
@@ -539,6 +547,11 @@ void ThrowableRelicWeapon::OnMenuOpenCloseEvent(const bool a_opening)
 void ThrowableRelicWeapon::Update()
 {
     ++updateCounter;
+    if (!weaponModel && updateCounter % 30u == 0u && isEquipped && wielder && wielder->IsValid()) {
+        const auto actor = wielder->GetActor();
+        if (actor && actor->AsActorState()->IsWeaponDrawn() && actor->GetEquippedObject(false) == weap)
+            (void)CacheWeaponModel(wielder->GetWeaponBone());
+    }
     GetSoundManager().Update();
     updateBuffer.clear();
     if (updateBuffer.capacity() < thrownWeapons.size())
@@ -571,4 +584,29 @@ void ThrowableRelicWeapon::Update()
     }
 
     CleanupThrownWeapons();
+}
+
+RE::TESObjectREFR* ThrowableRelicWeapon::EnsureWeaponContainer(RE::Actor* a_nearActor)
+{
+    if (auto existing = droppedWeaponKeep.get().get())
+        return existing;
+
+    const auto assets = Assets::GetSingleton();
+    if (!a_nearActor || !assets || !assets->ThrowableWeaponContainer) {
+        spdlog::error("{} weapon container could not be created: missing actor or container form", weap ? weap->GetFullName() : "relic");
+        return nullptr;
+    }
+
+    auto containerRef = a_nearActor->PlaceObjectAtMe(assets->ThrowableWeaponContainer, true).get();
+    if (!containerRef) {
+        spdlog::error("{} weapon container could not be placed near {}", weap ? weap->GetFullName() : "relic", a_nearActor->GetName());
+        return nullptr;
+    }
+
+    droppedWeaponKeep = containerRef->CreateRefHandle();
+    containerRef->inGameFormFlags.set(RE::TESForm::InGameFormFlag::kForcedPersistent);
+    if (!containerRef->IsDisabled())
+        containerRef->Disable();
+    spdlog::debug("{} weapon container created at {}", weap ? weap->GetFullName() : "relic", a_nearActor->GetName());
+    return containerRef;
 }

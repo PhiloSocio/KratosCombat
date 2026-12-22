@@ -1,6 +1,7 @@
 #pragma once
 #include "SimpleIni.h"
-#include "API/PrecisionAPI.h"
+#include "PrecisionAPI.h"
+#include "TrueDirectionalMovementAPI.h"
 
 using TrailOverride = PRECISION_API::TrailOverride;
 using TrailTransformOverride = PRECISION_API::TrailTransformOverride;
@@ -28,6 +29,12 @@ public:
     static inline float HProjectileSpeed            = 2000.f;       //  cm/s
     static inline uint32_t HProjectileLoopCount     = 2u;           //  how many times it will hit each combat target.
     static inline bool ReturnHProjectileAfterLoops  = true;
+
+    //Aim state (ported from my Weapon Throwing project's AimState)
+    static inline float AimMovementSpeed            = 50.f;         //  base speed mult while aiming
+    static inline bool DrawCrosshair                = true;         //  draw the aim crosshair for the player
+    static inline float CrosshairMinDistSize        = 4.0f;         //  crosshair point size at max distance
+    static inline float CrosshairMaxDistSize        = 8.0f;         //  crosshair point size at min distance
     //Trails
     static inline bool DrawTrails                   = true;         //  draw trails for thrown weapons
     static inline uint8_t TrailParticleCount        = 6u;           //  how many particles will be used for the trail
@@ -183,8 +190,10 @@ private:
 class APIs
 {
 public:
-//  static inline TDM_API::IVTDM1* tdm = nullptr;
-//  static inline TDM_API::APIResult tdmResult;
+    static inline SKSE::PluginHandle myPluginHandle = SKSE::GetPluginHandle();
+
+    static inline TDM_API::IVTDM2* tdm = nullptr;
+    static inline TDM_API::APIResult tdmResult;
     static inline PRECISION_API::IVPrecision5* precision = nullptr;
     static inline PRECISION_API::APIResult precisionResult;
 

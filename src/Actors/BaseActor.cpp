@@ -6,6 +6,7 @@
 #include "Capabilities/Charger.h"
 #include "Capabilities/Caller.h"
 #include "Capabilities/Rager.h"
+#include "Capabilities/Aimer.h"
 
 BaseActor::~BaseActor()
 {
@@ -54,10 +55,8 @@ RE::NiAVObject*& BaseActor::GetUpdateAnimObjectRBone()
 void BaseActor::OnEquip(RelicWeapon* a_relic)
 {
     if (IsValid() && GetActor()) {
-        auto type = a_relic ? (uint8_t)a_relic->GetType() : (uint8_t)RelicType::kNone;
-        GetActor()->SetGraphVariableInt("iRelicWeapon", type);
-        spdlog::debug("SyncRelicGraphState: relic type = {}", (int)type);
         SetRightHandRelic(a_relic);
+        SyncRelicGraphState();
         if (a_relic) {
             SetLastRightHandRelic(a_relic);
             SetBarehanded(false);
@@ -65,6 +64,19 @@ void BaseActor::OnEquip(RelicWeapon* a_relic)
         } else {
             SetBarehanded(true);
         }
+    }
+}
+
+void BaseActor::SyncRelicGraphState()
+{
+    if (!IsValid())
+        return;
+
+    const auto type = static_cast<std::int32_t>(rightHandRelic ? rightHandRelic->GetType() : RelicType::kNone);
+    std::int32_t current = -1;
+    if (GetActor()->GetGraphVariableInt("iRelicWeapon", current) && current != type) {
+        GetActor()->SetGraphVariableInt("iRelicWeapon", type);
+        spdlog::debug("SyncRelicGraphState: {} {} = {}", GetActor()->GetName(), "iRelicWeapon", type);
     }
 }
 
@@ -250,4 +262,27 @@ bool BaseActor::IsCanRage()
 {
     if (auto cap = GetCapabilityAs<Rager>()) return cap->IsCanRage();
     return false;
+}
+
+void BaseActor::AimStart()
+{
+    if (auto cap = GetCapabilityAs<Aimer>()) cap->AimStart();
+}
+void BaseActor::AimStop(const bool a_fromAnimEvent, const bool a_forced)
+{
+    if (auto cap = GetCapabilityAs<Aimer>()) cap->AimStop(a_fromAnimEvent, a_forced);
+}
+bool BaseActor::IsAiming() const
+{
+    if (auto cap = const_cast<BaseActor*>(this)->GetCapabilityAs<Aimer>()) return cap->IsAiming();
+    return false;
+}
+bool BaseActor::IsWantAim() const
+{
+    if (auto cap = const_cast<BaseActor*>(this)->GetCapabilityAs<Aimer>()) return cap->IsWantAim();
+    return false;
+}
+void BaseActor::SetWantAim(const bool a_wantAim)
+{
+    if (auto cap = GetCapabilityAs<Aimer>()) cap->SetWantAim(a_wantAim);
 }

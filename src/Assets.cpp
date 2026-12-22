@@ -20,7 +20,6 @@ bool Assets::Initialize()
     SpellLeviChargeCD       = dataHandler->LookupForm<RE::SpellItem>(0x827, Config::KratosCombatESP);
     SpellMjolnirChargeCD    = dataHandler->LookupForm<RE::SpellItem>(0x848, Config::KratosCombatESP);
     SpellAxeCallButton      = dataHandler->LookupForm<RE::SpellItem>(0x803, Config::KratosCombatESP);
-    SpellAimButton          = dataHandler->LookupForm<RE::SpellItem>(0x805, Config::KratosCombatESP);
     SpellRunicButton        = dataHandler->LookupForm<RE::SpellItem>(0x809, Config::KratosCombatESP);
     SpellFinisherButton     = dataHandler->LookupForm<RE::SpellItem>(0x807, Config::KratosCombatESP);
     SpellMidDistButton      = dataHandler->LookupForm<RE::SpellItem>(0x80B, Config::KratosCombatESP);
@@ -90,20 +89,18 @@ bool Assets::Initialize()
     EffectStrenghtBuff  = SpellStrenghtBuff ? SpellStrenghtBuff->effects[0]->baseEffect : nullptr;
     EffectLeviChargeCD  = SpellLeviChargeCD ? SpellLeviChargeCD->effects[0]->baseEffect : nullptr;
     EffectMjolnirChargeCD   = SpellMjolnirChargeCD ? SpellMjolnirChargeCD->effects[0]->baseEffect : nullptr;
-    EffectAimButton     = SpellAimButton ? SpellAimButton->effects[0]->baseEffect : nullptr;
     EffectAxeCallButton = SpellAxeCallButton ? SpellAxeCallButton->effects[0]->baseEffect : nullptr;
     EffRunicButton      = SpellRunicButton  ? SpellRunicButton ->effects[0]->baseEffect : nullptr;
     EffFinisherButton   = SpellFinisherButton ? SpellFinisherButton->effects[0]->baseEffect : nullptr;
     EffMidDistButton    = SpellMidDistButton ? SpellMidDistButton->effects[0]->baseEffect : nullptr;
     EffLongDistButton   = SpellLongDistButton ? SpellLongDistButton->effects[0]->baseEffect : nullptr;
-    found = EffectAxeThrownState && EffectSpartanRage && EffectStrenghtBuff && EffectLeviChargeCD && EffectAimButton && EffectAxeCallButton
+    found = EffectAxeThrownState && EffectSpartanRage && EffectStrenghtBuff && EffectLeviChargeCD && EffectAxeCallButton
     && EffRunicButton && EffFinisherButton;
 
     ThrowableWeaponContainer = dataHandler->LookupForm<RE::TESObjectCONT>(0x1D13C, "Skyrim.esm");
 
     if (found) {
         spdlog::info("Assets initialized.");
-        spellID.aim = EffectAimButton->GetFormID();
         spellID.call = EffectAxeCallButton->GetFormID();
         spellID.runic = EffRunicButton->GetFormID();
         spellID.finisher = EffFinisherButton->GetFormID();

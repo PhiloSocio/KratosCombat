@@ -12,8 +12,9 @@ public:
     ~Kratos() override = default;
 
     void Update(float a_delta) override;
-    void DoAction(const ActionType a_action) override;
     void OnThrownRelicHit(ThrownWeapon& a_weapon, RE::Actor* a_victim) override;
+    void OverrideThrowAim(ThrowSnapshot& a_snapshot) const override;
+    void LateUpdate() override;
 
     [[nodiscard]] NPCAI& GetAI() noexcept { return ai; }
 

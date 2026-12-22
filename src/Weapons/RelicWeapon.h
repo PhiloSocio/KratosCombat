@@ -28,7 +28,25 @@ public:
     BaseActor* lastWielder = nullptr;
 
     RE::TESObjectREFR* currentReference = nullptr;
+    RE::ObjectRefHandle currentReferenceHandle;
     bool isEquipped = false;
+
+    void SetCurrentReference(RE::TESObjectREFR* a_reference)
+    {
+        currentReference = a_reference;
+        currentReferenceHandle = a_reference ? a_reference->CreateRefHandle() : RE::ObjectRefHandle();
+    }
+    [[nodiscard]] bool ValidateCurrentReference()
+    {
+        if (!currentReference)
+            return false;
+        if (currentReferenceHandle.get().get() == currentReference)
+            return true;
+        spdlog::warn("{} dropped reference is stale, cleared", weap ? weap->GetFullName() : "relic");
+        currentReference = nullptr;
+        currentReferenceHandle = RE::ObjectRefHandle();
+        return false;
+    }
 
     virtual bool Initialize() = 0;
     virtual void Update() = 0;

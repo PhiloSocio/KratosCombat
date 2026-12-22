@@ -5,7 +5,8 @@ enum class ActorType : std::uint32_t {
     kThrower = 1 << 0,
     kCaller = 1 << 1,
     kCharger = 1 << 2,
-    kRager = 1 << 3
+    kRager = 1 << 3,
+    kAimer = 1 << 4
 };
 
 enum class RelicAbility : std::uint8_t {
@@ -19,7 +20,9 @@ enum class ActionType : std::uint8_t {
     kRage,
     kWeaponCharge,
     kSpecialIdle,
-    kWeaponCall
+    kWeaponCall,
+    kAimStart,
+    kAimStop
 };
 
 enum class RageType : std::uint8_t {

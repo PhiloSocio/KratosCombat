@@ -1,11 +1,19 @@
 #include "NPCAI.h"
 #include "BaseActor.h"
+#include "Capabilities/Aimer.h"
 #include "Capabilities/Caller.h"
+#include "Capabilities/Thrower.h"
 #include "NPCAIManager.h"
 #include "RelicManager.h"
 #include "Weapons/ThrowableRelicWeapon.h"
 #include "Weapons/ThrownSmartWeapon.h"
 #include "util.h"
+
+#ifdef NPC_AI_TESTS
+#define NPCAI_LOG(...) spdlog::debug(__VA_ARGS__)
+#else
+#define NPCAI_LOG(...) static_cast<void>(0)
+#endif
 
 namespace
 {
@@ -22,16 +30,15 @@ namespace
 
 void NPCAI::EnterAimState()
 {
-    parent.GetActor()->SetGraphVariableBool("bIsWantAim", true);
-    parent.GetActor()->NotifyAnimationGraph("throwAttackAimStart");
-    spdlog::debug("[NPCAI] {} is start aiming", parent.GetActor()->GetName());
+    parent.SetWantAim(true);
+    parent.AimStart();
 }
 
-void NPCAI::ExitAimState()
+void NPCAI::ExitAimState(const bool a_forced)
 {
-    parent.GetActor()->SetGraphVariableBool("bIsWantAim", false);
-    parent.GetActor()->NotifyAnimationGraph("throwAttackAimStop");
-    spdlog::debug("[NPCAI] {} is stop aiming", parent.GetActor()->GetName());
+    parent.SetWantAim(false);
+    parent.AimStop(false, a_forced);
+    aimRestorePending = false;
 }
 
 NPCAI::NPCAI(BaseActor& a_parent) :
@@ -40,6 +47,7 @@ NPCAI::NPCAI(BaseActor& a_parent) :
     if (parent.IsValid() && parent.GetActor() && !parent.GetActor()->IsPlayerRef()) {
         isNPC = true;
         ScheduleThink(RandomRange(0.05f, kThinkIntervalIdle));
+        NPCAI_LOG("[NPCAI] {} ({:08X}) controller created", parent.GetActor()->GetName(), parent.GetActor()->formID);
     }
 }
 
@@ -50,18 +58,15 @@ NPCAI::~NPCAI()
 
 void NPCAI::OnThrownRelicHit(ThrownWeapon& a_weapon, RE::Actor* a_victim)
 {
-    if (trackedRelicID == 0u || a_weapon.weapon.relicIdentity != trackedRelicID) {
+    if (trackedRelicID == 0u || a_weapon.weapon.relicIdentity != trackedRelicID)
         return;
-    }
 
-    if (state == State::kAiming && !IsTrackedRelicInHand()) {
-        ReleaseAim();
-    }
-    if (state != State::kThrown) {
+    if (state == State::kThrowing && !IsTrackedRelicInHand())
+        OnThrown();
+    if (state != State::kThrown)
         return;
-    }
 
-    spdlog::debug("[NPCAI] {}'s relic hit {}", parent.GetActor()->GetName(), a_victim ? a_victim->GetName() : "the world");
+    NPCAI_LOG("[NPCAI] {} hit {}", parent.GetActor()->GetName(), a_victim ? a_victim->GetName() : "the world");
     BeginRecall(a_victim ? kRecallDelayOnHit : kRecallDelayOnMiss);
 }
 
@@ -70,35 +75,188 @@ void NPCAI::OnThrownRelicHit(ThrownWeapon& a_weapon, RE::Actor* a_victim)
     return targetHandle ? targetHandle.get().get() : nullptr;
 }
 
+[[nodiscard]] bool NPCAI::IsCombatActive() const
+{
+#ifdef NPC_AI_TESTS
+    const auto player = RE::PlayerCharacter::GetSingleton();
+    return player && player->IsInCombat();
+#else
+    const auto actor = parent.GetActor();
+    return actor && actor->IsInCombat();
+#endif
+}
+
+[[nodiscard]] bool NPCAI::ComputeAim(const RE::NiPoint3& a_origin, float& a_pitch, float& a_yaw) const
+{
+    const auto target = GetTargetActor();
+    if (!target)
+        return false;
+
+    auto targetPosition = target->GetPosition();
+    targetPosition.z += (target->GetBoundMax().z - target->GetBoundMin().z) * 0.96f;
+    const auto rotation = MathUtil::Algebra::VectorToPitchYaw(targetPosition - a_origin);
+    a_pitch = rotation.x;
+    a_yaw = rotation.z;
+    return true;
+}
+
+void NPCAI::FaceTarget()
+{
+    if (!isNPC || !IsAimingState() || !parent.IsValid())
+        return;
+
+    const auto actor = parent.GetActor();
+    if (!actor || actor->IsDead())
+        return;
+
+    auto origin = actor->GetPosition();
+    if (const auto handBone = parent.GetRHandBone())
+        origin = handBone->world.translate;
+
+    float pitch = 0.f;
+    float yaw = 0.f;
+    if (!ComputeAim(origin, pitch, yaw))
+        return;
+
+    if (state == State::kThrowing) {
+        actor->data.angle.x = pitch;
+        actor->data.angle.z = yaw;
+    }
+
+    if (auto aimer = parent.GetCapabilityAs<Aimer>())
+        aimer->AimAt(GetTargetActor());
+}
+
+void NPCAI::ApplyThrowAim(ThrowSnapshot& a_snapshot) const
+{
+    if (!isNPC || !IsAimingState())
+        return;
+
+    float pitch = 0.f;
+    float yaw = 0.f;
+    if (ComputeAim(a_snapshot.handPosition, pitch, yaw)) {
+        a_snapshot.aimAngle = pitch;
+        a_snapshot.aimHeading = yaw;
+    }
+}
+
 void NPCAI::Think()
 {
     thinkTaskID = 0u;
 
-    if (!parent.IsValid()) {
+    if (parent.IsValid() && parent.GetActor())
+        UpdateCombatMovement();
+
+    if (!parent.IsValid() || !parent.GetActor() || parent.GetActor()->IsDead()) {
         Reset();
+        ScheduleThink(kThinkIntervalInactive);
         return;
     }
+
+    parent.SyncRelicGraphState();
+    if (aimRestorePending && !IsAimingState())
+        RestoreAim();
 
     switch (state) {
     case State::kIdle:      ThinkIdle();      break;
     case State::kAiming:    ThinkAiming();    break;
+    case State::kThrowing:  ThinkThrowing();  break;
     case State::kThrown:    ThinkThrown();    break;
     case State::kRecalling: ThinkRecalling(); break;
     case State::kCooldown:  break;
     }
 
-    if (state == State::kCooldown) {
+    if (state == State::kCooldown)
         return;
-    }
 
     ScheduleThink(GetThinkInterval() + RandomRange(0.05f, kThinkJitter));
 }
 
-void NPCAI::ThinkIdle()
+void NPCAI::UpdateCombatMovement()
 {
-    if (parent.IsInRage()) {
+    const auto actor = parent.GetActor();
+    if (!actor)
+        return;
+
+    const auto eventSource = ObjectUtil::Actor::GetAnimationEventSource(actor);
+#ifdef NPC_AI_TESTS
+    const auto player = RE::PlayerCharacter::GetSingleton();
+    const bool shouldEnable = (actor->IsInCombat() || (player && player->IsInCombat())) && !actor->IsDead();
+#else
+    const bool shouldEnable = actor->IsInCombat() && !actor->IsDead();
+#endif
+    if (!shouldEnable) {
+        if (combatMovementAttempted) {
+            actor->SetGraphVariableBool("CPR_EnableAdvanceRadius", false);
+            actor->SetGraphVariableBool("CPR_EnableBackoff", false);
+            actor->SetGraphVariableBool("CPR_EnableCircling", false);
+            actor->SetGraphVariableBool("CPR_EnableFallback", false);
+            if (eventSource) {
+                RE::BSAnimationGraphEvent event("CPR", actor, "DisableAll");
+                eventSource->SendEvent(&event);
+            }
+            combatMovementEnabled = false;
+            combatMovementAttempted = false;
+            combatMovementEventSent = false;
+            combatMovementFailureLogged = false;
+            nextCombatMovementRetryTime = 0.f;
+        }
         return;
     }
+
+    const auto now = GetTime();
+    if (now < nextCombatMovementRetryTime)
+        return;
+
+    combatMovementAttempted = true;
+
+    bool advanceValues = true;
+    advanceValues &= actor->SetGraphVariableFloat("CPR_InnerRadiusMin", 300.f);
+    advanceValues &= actor->SetGraphVariableFloat("CPR_InnerRadiusMid", 400.f);
+    advanceValues &= actor->SetGraphVariableFloat("CPR_InnerRadiusMax", 500.f);
+    advanceValues &= actor->SetGraphVariableFloat("CPR_OuterRadiusMin", 600.f);
+    advanceValues &= actor->SetGraphVariableFloat("CPR_OuterRadiusMid", 750.f);
+    advanceValues &= actor->SetGraphVariableFloat("CPR_OuterRadiusMax", 800.f);
+    const bool advanceEnabled = actor->SetGraphVariableBool("CPR_EnableAdvanceRadius", advanceValues) && advanceValues;
+
+    bool backoffValues = true;
+    backoffValues &= actor->SetGraphVariableFloat("CPR_BackoffMinDistMult", 1.15f);
+    backoffValues &= actor->SetGraphVariableFloat("CPR_BackoffChance", 1.f);
+    const bool backoffEnabled = actor->SetGraphVariableBool("CPR_EnableBackoff", backoffValues) && backoffValues;
+
+    actor->SetGraphVariableBool("CPR_EnableCircling", false);
+    actor->SetGraphVariableBool("CPR_EnableFallback", false);
+
+    const bool wasEnabled = combatMovementEnabled;
+    if (eventSource && advanceEnabled && backoffEnabled && !combatMovementEventSent) {
+        RE::BSAnimationGraphEvent event1("CPR", actor, "EnableAdvance|7000|7500|8000|8500|9000|9500");
+        RE::BSAnimationGraphEvent event2("CPR", actor, "EnableBackoff|1.15|1.0");
+        eventSource->SendEvent(&event1);
+        eventSource->SendEvent(&event2);
+        combatMovementEventSent = true;
+    }
+
+    combatMovementEnabled = advanceEnabled && backoffEnabled;
+    if (combatMovementEnabled) {
+        nextCombatMovementRetryTime = now + 1.f;
+        combatMovementFailureLogged = false;
+        if (!wasEnabled)
+            NPCAI_LOG("[NPCAI] {} CPR ranged profile applied", actor->GetName());
+        return;
+    }
+
+    nextCombatMovementRetryTime = now + 2.f;
+    if (!combatMovementFailureLogged)
+        NPCAI_LOG("[NPCAI] {} could not apply CPR profile (advance {}, backoff {}, event source {}); retrying", actor->GetName(), advanceEnabled, backoffEnabled, eventSource != nullptr);
+    combatMovementFailureLogged = true;
+}
+
+void NPCAI::ThinkIdle()
+{
+#ifndef NPC_AI_TESTS
+    if (parent.IsInRage())
+        return;
+#endif
 
     if (!GetEquippedThrowableRelic()) {
         TryRecoverWeapon();
@@ -106,41 +264,83 @@ void NPCAI::ThinkIdle()
     }
 
     const auto actor = parent.GetActor();
-    if (actor->IsDead() || !actor->IsInCombat()) {
+    if (actor->IsDead() || !IsCombatActive()) {
         targetHandle.reset();
         return;
     }
+    if (!actor->AsActorState()->IsWeaponDrawn())
+        return;
 
     float distance = 0.f;
     if (!ValidateCachedTarget(false, distance)) {
         targetHandle.reset();
-        if (!AcquireTarget(distance)) {
+        if (!AcquireTarget(distance))
             return;
-        }
     }
 
-    if (GetTime() >= nextAimTime) {
+    if (IsInsideAimWindow(distance) && GetTime() >= nextAimTime)
         BeginAim();
-    }
 }
 
 void NPCAI::ThinkAiming()
 {
     if (!IsTrackedRelicInHand()) {
-        if (IsTrackedRelicInFlight()) {
-            ReleaseAim();
-        } else {
-            AbortAim(true);
-        }
+        AbortAim(true);
         return;
     }
 
-    const auto actor = parent.GetActor();
     float distance = 0.f;
-    if (actor->IsDead() || !actor->IsInCombat() || parent.IsInRage() || !ValidateCachedTarget(true, distance)) {
+    if (!IsCombatActive()
+#ifndef NPC_AI_TESTS
+        || parent.IsInRage()
+#endif
+        || !ValidateCachedTarget(true, distance)) {
+        AbortAim(false);
+    }
+}
+
+void NPCAI::ThinkThrowing()
+{
+    if (!IsTrackedRelicInHand() && IsTrackedRelicInFlight()) {
+        OnThrown();
+        return;
+    }
+
+    [[maybe_unused]] const auto actor = parent.GetActor();
+    const auto target = GetTargetActor();
+    const auto now = GetTime();
+    if (!target || target->IsDead()) {
         AbortAim(false);
         return;
     }
+
+    const auto thrower = parent.GetCapabilityAs<Thrower>();
+    const bool isThrowing = thrower && thrower->IsThrowing();
+
+    if (now >= throwAnimDeadline) {
+#ifdef NPC_AI_TESTS
+        bool isAiming = false;
+        std::int32_t relicType = -1;
+        actor->GetGraphVariableBool("bIsAiming", isAiming);
+        actor->GetGraphVariableInt("iRelicType", relicType);
+        NPCAI_LOG("[NPCAI] {} never threw (bIsThrowing {}, bIsAiming {}, iRelicType {}, attack state {})", actor->GetName(), isThrowing, isAiming, relicType, static_cast<std::uint32_t>(actor->AsActorState()->actorState1.meleeAttackState));
+#endif
+        AbortAim(false);
+        nextAimTime = now + kThrowFailDelay;
+        return;
+    }
+
+    if (now < releaseTime)
+        return;
+
+    if (throwReleased && !isThrowing) {
+        PressThrowButton();
+        releaseTime = now + kThrowHoldDuration;
+        return;
+    }
+
+    ReleaseThrowButton();
+    releaseTime = now + kThrowRetryDelay;
 }
 
 void NPCAI::ThinkThrown()
@@ -148,7 +348,7 @@ void NPCAI::ThinkThrown()
     const auto relic = GetTrackedRelic();
     const auto runtime = relic ? relic->GetLastThrownWeapon() : nullptr;
     if (!runtime) {
-        spdlog::debug("[NPCAI] {} lost track of its relic", parent.GetActor()->GetName());
+        NPCAI_LOG("[NPCAI] {} lost the thrown runtime of {:016X}", parent.GetActor()->GetName(), trackedRelicID);
         StartCooldown();
         return;
     }
@@ -167,6 +367,7 @@ void NPCAI::ThinkThrown()
 void NPCAI::ThinkRecalling()
 {
     if (IsTrackedRelicInHand()) {
+        NPCAI_LOG("[NPCAI] {} caught its relic", parent.GetActor()->GetName());
         StartCooldown();
         return;
     }
@@ -184,36 +385,33 @@ void NPCAI::ThinkRecalling()
         if (smartRuntime && smartRuntime->IsArriving()) {
             if (!returnTimed) {
                 returnTimed = true;
-                returnDeadline = now + kThrowTimeout + throwDistance / kThrowSpeedFloor;
+                returnDeadline = now + kArrivalTimeout;
             }
-            if (now < returnDeadline) {
+            if (now < returnDeadline)
                 return;
-            }
         } else if (now < recallDeadline) {
             return;
         }
 
         if (recallAttempts >= kMaxRecallAttempts) {
-            spdlog::warn("[NPCAI] {} could not call its relic back", parent.GetActor()->GetName());
             GiveUpOnRelic();
             StartCooldown();
             return;
         }
 
-        spdlog::debug("[NPCAI] {} calls its relic again ({}.)", parent.GetActor()->GetName(), recallAttempts + 1u);
         BeginRecall(0.f);
         return;
     }
 
-    if (now >= recallCallTime) {
+    if (now >= recallCallTime)
         IssueRecall();
-    }
 }
 
 [[nodiscard]] float NPCAI::GetThinkInterval() const noexcept
 {
     switch (state) {
-    case State::kAiming:    return kThinkIntervalAiming;
+    case State::kAiming:
+    case State::kThrowing:  return kThinkIntervalAiming;
     case State::kThrown:    return kThinkIntervalThrown;
     case State::kRecalling: return kThinkIntervalRecalling;
     case State::kIdle:
@@ -227,13 +425,25 @@ void NPCAI::ThinkRecalling()
     a_distance = 0.f;
 
     const auto actor = parent.GetActor();
-    if (!actor->IsInCombat()) {
+#ifdef NPC_AI_TESTS
+    const auto player = RE::PlayerCharacter::GetSingleton();
+    if (!player || player->IsDead() || !player->IsInCombat())
         return false;
-    }
+
+    const auto distance = actor->GetPosition().GetDistance(player->GetPosition());
+    if (distance > kMaxTargetDistance)
+        return false;
+
+    targetHandle = player->GetHandle();
+    a_distance = distance;
+    NPCAI_LOG("[NPCAI] {} targets the player at {:.0f} units", actor->GetName(), distance);
+    return true;
+#else
+    if (!actor->IsInCombat())
+        return false;
     const auto combatGroup = actor->GetCombatGroup();
-    if (!combatGroup) {
+    if (!combatGroup)
         return false;
-    }
 
     const auto& selfPosition = actor->GetPosition();
     const auto selfHandle = actor->GetHandle();
@@ -243,29 +453,23 @@ void NPCAI::ThinkRecalling()
     for (const auto& combatTarget : combatGroup->targets) {
         const auto& handle = combatTarget.targetHandle;
         const auto target = handle.get().get();
-        if (!target || handle == selfHandle || target->IsDead()) {
+        if (!target || handle == selfHandle || target->IsDead())
             continue;
-        }
 
         const float distance = selfPosition.GetDistance(target->GetPosition());
-        if (!IsInsideAimWindow(distance)) {
-            continue;
-        }
-        if (distance < nearestDistance) {
+        if (IsInsideAimWindow(distance) && distance < nearestDistance) {
             nearestDistance = distance;
             nearest = handle;
         }
     }
 
-    if (!nearest) {
-        spdlog::debug("[NPCAI] {} can't acquire any combat target", actor->GetName());
+    if (!nearest)
         return false;
-    }
 
     targetHandle = nearest;
     a_distance = nearestDistance;
-    spdlog::debug("[NPCAI] {} acquired {} at {} units", actor->GetName(), nearest.get().get()->GetName(), (int)nearestDistance);
     return true;
+#endif
 }
 
 [[nodiscard]] bool NPCAI::ValidateCachedTarget(const bool a_useHoldWindow, float& a_distance) const
@@ -274,28 +478,29 @@ void NPCAI::ThinkRecalling()
 
     const auto actor = parent.GetActor();
     const auto target = GetTargetActor();
-    if (!actor || !target || target == actor || target->IsDead()) {
+    if (!actor || !target || target == actor || target->IsDead())
         return false;
-    }
 
     a_distance = actor->GetPosition().GetDistance(target->GetPosition());
+#ifdef NPC_AI_TESTS
+    return a_useHoldWindow ? CanHoldAim(a_distance) : a_distance <= kMaxTargetDistance;
+#else
     return a_useHoldWindow ? CanHoldAim(a_distance) : IsInsideAimWindow(a_distance);
+#endif
 }
 
 [[nodiscard]] RelicWeapon* NPCAI::GetEquippedThrowableRelic() const
 {
     const auto relic = parent.GetRightHandRelic();
-    if (!relic || !relic->HasAbility(RelicAbility::kCallable)) {
+    if (!relic || !relic->HasAbility(RelicAbility::kCallable))
         return nullptr;
-    }
     return relic->As<ThrowableRelicWeapon>() ? relic : nullptr;
 }
 
 [[nodiscard]] ThrowableRelicWeapon* NPCAI::GetTrackedRelic() const
 {
-    if (trackedRelicID == 0u) {
+    if (trackedRelicID == 0u)
         return nullptr;
-    }
     const auto relic = RelicManager::GetSingleton()->GetActiveRelic(trackedRelicID);
     return relic ? relic->As<ThrowableRelicWeapon>() : nullptr;
 }
@@ -315,9 +520,8 @@ void NPCAI::ThinkRecalling()
 void NPCAI::BeginAim()
 {
     const auto relic = GetEquippedThrowableRelic();
-    if (!relic) {
+    if (!relic)
         return;
-    }
 
     trackedRelicID = relic->relicIdentity;
     recallIssued = false;
@@ -326,45 +530,106 @@ void NPCAI::BeginAim()
 
     const float aimDuration = RandomRange(kAimDurationMin, kAimDurationMax);
     auto& tasks = NPCAIManager::GetSingleton().GetTaskManager();
-    releaseTaskID = tasks.AddDelayedTask(aimDuration, [this]() { ReleaseAim(); });
+    releaseTaskID = tasks.AddDelayedTask(aimDuration, [this]() { StartThrow(); });
 
     EnterAimState();
+    FaceTarget();
 
-    const auto target = GetTargetActor();
-    spdlog::debug("[NPCAI] {} draws on {} for {:.2f}s", parent.GetActor()->GetName(), target ? target->GetName() : "nobody", aimDuration);
+    NPCAI_LOG("[NPCAI] {} aims for {:.2f}s", parent.GetActor()->GetName(), aimDuration);
 }
 
-void NPCAI::ReleaseAim()
+void NPCAI::StartThrow()
 {
-    auto& tasks = NPCAIManager::GetSingleton().GetTaskManager();
-    tasks.CancelTask(releaseTaskID);
     releaseTaskID = 0u;
-
-    if (state != State::kAiming) {
+    if (state != State::kAiming)
         return;
-    }
 
-    const bool releasedByAnimation = !parent.GetRightHandRelic();
-    const auto relic = GetTrackedRelic();
-    const auto previousRuntime = relic ? relic->GetLastThrownWeapon() : nullptr;
-    if (!releasedByAnimation) {
-        parent.ThrowWeapon(RotationType::kNone, ThrowType::kNormalThrow);
-    }
-
-    if (!IsTrackedRelicInFlight() || (!releasedByAnimation && (!relic || relic->GetLastThrownWeapon() == previousRuntime))) {
-        spdlog::warn("[NPCAI] {} could not throw its relic", parent.GetActor()->GetName());
+    const auto actor = parent.IsValid() ? parent.GetActor() : nullptr;
+    if (!actor || !IsTrackedRelicInHand()) {
         AbortAim(true);
         return;
     }
 
+    if (actor->AsActorState()->actorState1.meleeAttackState != RE::ATTACK_STATE_ENUM::kNone) {
+        auto& tasks = NPCAIManager::GetSingleton().GetTaskManager();
+        releaseTaskID = tasks.AddDelayedTask(kAttackWaitDelay, [this]() { StartThrow(); });
+        return;
+    }
+
+    state = State::kThrowing;
+    powerThrow = RandomRange(0.f, 1.f) < kPowerThrowChance;
+    throwAnimDeadline = GetTime() + kThrowAnimTimeout;
+    releaseTime = GetTime() + kThrowHoldDuration;
+    FaceTarget();
+    PressThrowButton();
+    ScheduleThink(kThinkIntervalAiming);
+}
+
+void NPCAI::PressThrowButton()
+{
+    const auto actor = parent.GetActor();
+    if (!actor)
+        return;
+
+    throwReleased = false;
+    actor->SetGraphVariableBool(powerThrow ? "bIsPressingPowerAttackButton" : "bIsPressingAttackButton", true);
+    [[maybe_unused]] const bool accepted = actor->NotifyAnimationGraph(powerThrow ? "throwPowerAttackTrigger" : "throwAttackTrigger");
+    NPCAI_LOG("[NPCAI] {} {} throw trigger (accepted {})", actor->GetName(), powerThrow ? "power" : "normal", accepted);
+}
+
+void NPCAI::ReleaseThrowButton()
+{
+    const auto actor = parent.GetActor();
+    if (!actor)
+        return;
+
+    throwReleased = true;
+    actor->SetGraphVariableBool(powerThrow ? "bIsPressingPowerAttackButton" : "bIsPressingAttackButton", false);
+    actor->NotifyAnimationGraph(powerThrow ? "throwPowerAttackRelease" : "throwAttackRelease");
+}
+
+void NPCAI::ClearThrowButtons()
+{
+    if (const auto actor = parent.GetActor()) {
+        actor->SetGraphVariableBool("bIsPressingAttackButton", false);
+        actor->SetGraphVariableBool("bIsPressingPowerAttackButton", false);
+    }
+}
+
+void NPCAI::OnThrown()
+{
+    if (state != State::kThrowing)
+        return;
+
     state = State::kThrown;
+    parent.SetWantAim(false);
+    aimRestorePending = true;
+    ClearThrowButtons();
 
     float distance = 0.f;
     (void)ValidateCachedTarget(true, distance);
     throwDistance = distance;
-    throwDeadline = GetTime() + kThrowTimeout + distance / kThrowSpeedFloor;
 
-    spdlog::debug("[NPCAI] {} threw its relic{}", parent.GetActor()->GetName(), releasedByAnimation ? " (released by the aim animation)" : "");
+    const auto relic = GetTrackedRelic();
+    const auto runtime = relic ? relic->GetLastThrownWeapon() : nullptr;
+    const auto projectileBase = runtime ? runtime->ThrowableWeaponDummyProjectile : nullptr;
+    const float speed = projectileBase ? std::max(projectileBase->data.speed, 1.f) : 1.f;
+    throwDeadline = GetTime() + kThrowTimeout + (projectileBase ? distance / speed : 0.f);
+
+    NPCAI_LOG("[NPCAI] {} threw its relic", parent.GetActor()->GetName());
+}
+
+void NPCAI::RestoreAim()
+{
+    if (!parent.IsValid())
+        return;
+
+    const auto thrower = parent.GetCapabilityAs<Thrower>();
+    if (thrower && thrower->IsThrowing())
+        return;
+
+    parent.AimStop(false, false);
+    aimRestorePending = false;
 }
 
 void NPCAI::AbortAim(const bool a_startCooldown)
@@ -373,8 +638,10 @@ void NPCAI::AbortAim(const bool a_startCooldown)
     tasks.CancelTask(releaseTaskID);
     releaseTaskID = 0u;
 
-    if (state == State::kAiming) {
-        ExitAimState();
+    if (IsAimingState()) {
+        const bool wasThrowing = state == State::kThrowing;
+        ClearThrowButtons();
+        ExitAimState(wasThrowing);
     }
 
     trackedRelicID = 0u;
@@ -385,7 +652,6 @@ void NPCAI::AbortAim(const bool a_startCooldown)
     } else {
         state = State::kIdle;
         nextAimTime = GetTime() + kReaimDelay;
-        spdlog::debug("[NPCAI] {} drops its aim", parent.GetActor()->GetName());
     }
 }
 
@@ -418,13 +684,13 @@ void NPCAI::IssueRecall()
 
     const auto caller = parent.GetCapabilityAs<Caller>();
     const auto relicToCall = caller ? caller->GetCallableRelic() : nullptr;
-    if (!relicToCall || relicToCall->relicIdentity != trackedRelicID) {
-        spdlog::debug("[NPCAI] {}: the thrown relic is not callable right now", parent.GetActor()->GetName());
+    if (!caller || !relicToCall || relicToCall->relicIdentity != trackedRelicID) {
+        NPCAI_LOG("[NPCAI] {} cannot recall {:016X} (selected {:016X}, attempt {})", parent.GetActor()->GetName(), trackedRelicID, relicToCall ? relicToCall->relicIdentity : 0u, recallAttempts);
         return;
     }
 
+    NPCAI_LOG("[NPCAI] {} recalls its relic (attempt {})", parent.GetActor()->GetName(), recallAttempts);
     caller->CallWeapon();
-    spdlog::debug("[NPCAI] {} calls its relic back", parent.GetActor()->GetName());
 }
 
 void NPCAI::TryRecoverWeapon()
@@ -463,6 +729,7 @@ void NPCAI::TryRecoverWeapon()
 
 void NPCAI::GiveUpOnRelic()
 {
+    NPCAI_LOG("[NPCAI] {} gave up on relic {:016X}", parent.GetActor()->GetName(), trackedRelicID);
     trackedRelicID = 0u;
     recallIssued = false;
     returnTimed = false;
@@ -502,6 +769,11 @@ void NPCAI::Reset()
 {
     CancelTasks();
 
+    if (IsAimingState() && parent.IsValid()) {
+        ClearThrowButtons();
+        ExitAimState(true);
+    }
+    aimRestorePending = false;
     state = State::kIdle;
     targetHandle.reset();
     trackedRelicID = 0u;

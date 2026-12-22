@@ -49,19 +49,67 @@ void ThrownSmartWeapon::SetState(std::unique_ptr<RelicWeaponState> a_state)
     }
 }
 
+static bool FindCellLinkPoint(RE::TESObjectCELL* a_from, RE::TESObjectCELL* a_to, const RE::NiPoint3& a_reference, RE::NiPoint3& a_out)
+{
+    const bool toInterior = a_to->IsInteriorCell();
+    const bool fromInterior = a_from->IsInteriorCell();
+    auto doorCell = toInterior ? a_to : a_from;
+
+    bool found = false;
+    float bestDistance = FLT_MAX;
+    doorCell->ForEachReference([&](RE::TESObjectREFR* a_ref) {
+        auto xTeleport = a_ref ? a_ref->extraList.GetByType<RE::ExtraTeleport>() : nullptr;
+        auto teleportData = xTeleport ? xTeleport->teleportData : nullptr;
+        if (!teleportData)
+            return RE::BSContainer::ForEachResult::kContinue;
+
+        auto linkedDoor = teleportData->linkedDoor.get();
+        auto linkedCell = linkedDoor ? linkedDoor->GetParentCell() : nullptr;
+
+        float distance = 0.f;
+        RE::NiPoint3 candidate;
+        if (toInterior && fromInterior) {
+            if (linkedCell != a_from)
+                return RE::BSContainer::ForEachResult::kContinue;
+            candidate = a_ref->GetPosition();
+        } else if (toInterior) {
+            if (linkedCell && linkedCell->IsInteriorCell())
+                return RE::BSContainer::ForEachResult::kContinue;
+            candidate = a_ref->GetPosition();
+            distance = teleportData->position.GetDistance(a_reference);
+        } else {
+            if (linkedCell && linkedCell->IsInteriorCell())
+                return RE::BSContainer::ForEachResult::kContinue;
+            candidate = teleportData->position;
+            distance = candidate.GetDistance(a_reference);
+        }
+
+        if (distance < bestDistance) {
+            bestDistance = distance;
+            a_out = candidate + RE::NiPoint3(0.f, 0.f, 70.f);
+            found = true;
+        }
+        return RE::BSContainer::ForEachResult::kContinue;
+    });
+    return found;
+}
+
 void ThrownSmartWeapon::GetPosition(RE::NiPoint3& a_point)
 {
     auto callerActor = callerParent ? callerParent->GetActor() : nullptr;
     if (!callerActor) return;
 
     a_point = callerActor->GetPosition();
+    RE::TESObjectCELL* sourceCell = nullptr;
 
     auto activeProjectile = projectileHandle.get().get();
     if (activeProjectile && activeProjectile == projectile && !isDestroyed.load(std::memory_order_acquire)
         && !activeProjectile->GetProjectileRuntimeData().flags.all(RE::Projectile::Flags::kDestroyed)) {
         a_point = activeProjectile->data.location;
+        sourceCell = activeProjectile->GetParentCell();
         spdlog::debug("{} coming from active projectile runtime position.", weap->GetFullName());
-    } else if (currentReference) {
+    } else if (smartWeapon.ValidateCurrentReference()) {
+        sourceCell = currentReference->GetParentCell();
         if (currentReference->GetCurrent3D()) {
             transformW = GetWorldTransform();
             a_point = transformW.translate * 70.f;
@@ -73,6 +121,11 @@ void ThrownSmartWeapon::GetPosition(RE::NiPoint3& a_point)
         a_point = stuckedBone->world.translate;
         spdlog::debug("{} coming from stucked bone {}.", weap->GetFullName(), stuckedBone->name);
         stuckedBone.reset();
+
+        sourceCell = stuckedCellID ? RE::TESForm::LookupByID<RE::TESObjectCELL>(stuckedCellID) : nullptr;
+        if (auto stuckedActorPtr = stuckedActor.get(); stuckedActorPtr && stuckedActorPtr->GetParentCell())
+            sourceCell = stuckedActorPtr->GetParentCell();
+        stuckedCellID = 0u;
 
         if (stuckedActor) {
             if (auto stuckedActorPtr = stuckedActor.get()) {
@@ -114,7 +167,28 @@ void ThrownSmartWeapon::GetPosition(RE::NiPoint3& a_point)
         }
     }
 
+    if (!sourceCell) {
+        const auto sourceCellID = recallSourceCellID ? recallSourceCellID : stuckedCellID;
+        sourceCell = sourceCellID ? RE::TESForm::LookupByID<RE::TESObjectCELL>(sourceCellID) : nullptr;
+    }
+    recallSourceCellID = 0u;
+    stuckedCellID = 0u;
+
     const auto callerPos = callerActor->GetPosition();
+    if (auto callerCell = callerActor->GetParentCell();
+        sourceCell && callerCell && sourceCell != callerCell &&
+        (sourceCell->IsInteriorCell() || callerCell->IsInteriorCell()))
+    {
+        const auto& reference = callerCell->IsInteriorCell() ? a_point : callerPos;
+        RE::NiPoint3 linkPoint;
+        if (FindCellLinkPoint(sourceCell, callerCell, reference, linkPoint)) {
+            a_point = linkPoint;
+            spdlog::debug("{} is coming through the door linking {} to {}.", weap->GetFullName(), sourceCell->GetFormID(), callerCell->GetFormID());
+        } else {
+            a_point = callerPos + RE::NiPoint3(0.f, 0.f, 100.f);
+            spdlog::debug("{} has no door link between cells {:08X} and {:08X}; coming from above the caller.", weap->GetFullName(), sourceCell->GetFormID(), callerCell->GetFormID());
+        }
+    }
     const float dist = callerPos.GetDistance(a_point);
     if (dist > 36000.f) {   // ~42000 is limit
         spdlog::info("{} is too far away from you! ({} m)", weap->GetFullName(), (int)dist / 100);
@@ -209,7 +283,11 @@ bool ThrownSmartWeapon::Call(Caller* a_caller, const bool a_justDestroy, std::op
     }
 
     if (!isProjectileMoving) {
-        auto droppedReference = currentReference;
+        auto droppedReference = smartWeapon.ValidateCurrentReference() ? currentReference : nullptr;
+        const RE::NiPointer<RE::NiAVObject> droppedReferenceModelPtr(droppedReference ? droppedReference->GetCurrent3D() : nullptr);
+        const auto droppedReferenceModel = droppedReferenceModelPtr.get();
+        if (droppedReference)
+            spdlog::debug("{} recall source: dropped reference {:08X}, enabled: {}, 3D: {:p}, cached model: {:p}", weap->GetFullName(), droppedReference->formID, !droppedReference->IsDisabled(), static_cast<const void*>(droppedReferenceModel), static_cast<const void*>(smartWeapon.GetCachedWeaponModel().get()));
         const auto releaseDroppedModel = [this]() {
             if (weaponParentNode && weaponParentNode->parent) {
                 weaponParentNode->parent->DetachChild(weaponParentNode.get());
@@ -224,6 +302,8 @@ bool ThrownSmartWeapon::Call(Caller* a_caller, const bool a_justDestroy, std::op
             weaponModelSterilizedCopy.reset();
         };
         if (projectile) {
+            if (auto projectileCell = projectile->GetParentCell())
+                recallSourceCellID = projectileCell->GetFormID();
             if (projState != ProjectileState::kTransition && projState == ProjectileState::kStucked && projectileModel) {
                 constexpr float wobbleDuration = 0.18f;
                 Projectile::Manager::GetSingleton()->wobble.emplace_back(projectileModel->world.rotate, projectileHandle, 0.f);
@@ -249,10 +329,19 @@ bool ThrownSmartWeapon::Call(Caller* a_caller, const bool a_justDestroy, std::op
         RE::NiPoint3 startPoint = position;
         GetPosition(startPoint);
 
-        if (!weaponModelSterilizedCopy && !replacedProjectileModel && !PrepareWeaponModel()) {
+        bool modelReady = weaponModelSterilizedCopy || replacedProjectileModel;
+        if (!modelReady && smartWeapon.GetCachedWeaponModel())
+            modelReady = PrepareWeaponModel();
+        if (!modelReady && droppedReferenceModel) {
+            spdlog::debug("{} is preparing its recall model from dropped reference {:08X}", weap->GetFullName(), droppedReference ? droppedReference->formID : 0u);
+            modelReady = PrepareWeaponModel(droppedReferenceModel);
+            if (modelReady)
+                ObjectUtil::Node::RemoveCollisionObjects(weaponModelSterilizedCopy.get());
+        }
+        if (!modelReady) {
             if (carriedXList)
                 ExtraDataUtil::FreeExtraDataList(carriedXList);
-            spdlog::error("{} recall cancelled: cached weapon model is unavailable", weap->GetFullName());
+            spdlog::error("{} recall cancelled: no usable model (dropped reference {:08X}, dropped 3D: {:p}, cached model: {:p})", weap->GetFullName(), droppedReference ? droppedReference->formID : 0u, static_cast<const void*>(droppedReferenceModel), static_cast<const void*>(smartWeapon.GetCachedWeaponModel().get()));
             return false;
         }
         if (currentState) {
@@ -351,6 +440,14 @@ bool ThrownSmartWeapon::Call(Caller* a_caller, const bool a_justDestroy, std::op
     throwerParent = nullptr;
     return true;
 }
+bool ThrownSmartWeapon::HoldsWeapon(RE::TESObjectREFR* a_container) const
+{
+    if (!a_container || !weap)
+        return false;
+    const auto inventory = a_container->GetInventory([this](RE::TESBoundObject& a_object) { return &a_object == weap; });
+    const auto it = inventory.find(weap);
+    return it != inventory.end() && it->second.first > 0;
+}
 bool ThrownSmartWeapon::QueueCatch()
 {
     bool expected = false;
@@ -437,7 +534,7 @@ void ThrownSmartWeapon::Catch(const bool a_justDestroy)
         GetSoundManager().StopArrivingLoopSounds(*g_deltaTime * 3200.f);
 
         bool success = false;
-        if (weap && currentReference) {
+        if (weap && smartWeapon.ValidateCurrentReference()) {
             auto droppedReference = currentReference;
             const auto droppedReferenceID = droppedReference->formID;
             const auto expectedUniqueID = static_cast<std::uint16_t>(smartWeapon.relicIdentity & 0xFFFFu);
@@ -471,40 +568,56 @@ void ThrownSmartWeapon::Catch(const bool a_justDestroy)
                         weap->GetFullName(), expectedUniqueID, droppedReferenceID, callerActor->GetName(), inventoryEntry->countDelta, entryListCount);
                 }
             } else if (auto stillDroppedReference = droppedReferenceHandle.get().get()) {
-                currentReference = stillDroppedReference;
+                smartWeapon.SetCurrentReference(stillDroppedReference);
             }
 
             if (!success) {
                 spdlog::error("{} instance {:04X} from dropped reference {:08X} could not be restored in {}'s inventory",
                     weap->GetFullName(), expectedUniqueID, droppedReferenceID, callerActor->GetName());
             }
-        } else if (weap && smartWeapon.droppedWeaponKeep.get().get()) {
+        } else if (weap && HoldsWeapon(smartWeapon.droppedWeaponKeep.get().get())) {
         //    callerParent->DoAction(ActionType::kWeaponCall);
     //        callerActor->PickUpObject(currentReference, 1, false, false);
             auto weaponContainer = smartWeapon.droppedWeaponKeep.get().get();
             const auto expectedUniqueID = static_cast<std::uint16_t>(smartWeapon.relicIdentity & 0xFFFFu);
-            RE::ExtraDataList* xDataList = ExtraDataUtil::FindTransferExtraList(weaponContainer, weap, expectedUniqueID);
-            ExtraDataUtil::StripWornData(xDataList);
-            weaponContainer->RemoveItem(weap, 1, RE::ITEM_REMOVE_REASON::kStoreInContainer, xDataList, callerActor);
-            success = ExtraDataUtil::GetInventoryEntry(callerActor, weap) != nullptr;
-            if (!success && xDataList) {
-                weaponContainer->RemoveItem(weap, 1, RE::ITEM_REMOVE_REASON::kStoreInContainer, nullptr, callerActor);
-                success = ExtraDataUtil::GetInventoryEntry(callerActor, weap) != nullptr;
+            auto containerEntry = ExtraDataUtil::GetInventoryEntry(weaponContainer, weap);
+            if (!containerEntry || containerEntry->countDelta != 1) {
+                spdlog::warn("{} stored-weapon container has an unexpected inventory entry (entry {}, count delta {})", weap->GetFullName(), containerEntry != nullptr, containerEntry ? containerEntry->countDelta : 0);
             }
-            if (success) {
-                if (!ExtraDataUtil::EnsureInventoryIdentity(callerActor, weap, expectedUniqueID))
-                    spdlog::warn("{} instance {:04X} could not be verified in {}'s inventory after leaving the stored-weapon container", weap->GetFullName(), expectedUniqueID, callerActor->GetName());
-                spdlog::debug("{} catched from the stored-weapon container", weap->GetFullName());
+            auto identityReady = ExtraDataUtil::EnsureTransferInventoryIdentity(weaponContainer, weap, expectedUniqueID);
+            auto transferList = identityReady ? ExtraDataUtil::FindTransferExtraList(weaponContainer, weap, expectedUniqueID) : nullptr;
+            if (transferList && ExtraDataUtil::GetUniqueIDFromExtraList(transferList, std::nullopt) == expectedUniqueID) {
+                spdlog::debug("{} is leaving its stored-weapon container with instance {:04X} from extra list {:p}", weap->GetFullName(), expectedUniqueID, static_cast<void*>(transferList));
+                weaponContainer->RemoveItem(weap, 1, RE::ITEM_REMOVE_REASON::kStoreInContainer, transferList, callerActor);
+                auto hasExpectedIdentity = [&]() {
+                    auto inventoryEntry = ExtraDataUtil::GetInventoryEntry(callerActor, weap);
+                    if (!inventoryEntry || !inventoryEntry->extraLists) return false;
+                    for (auto* xList : *inventoryEntry->extraLists)
+                        if (ExtraDataUtil::GetUniqueIDFromExtraList(xList, std::nullopt) == expectedUniqueID)
+                            return true;
+                    return false;
+                };
+                success = hasExpectedIdentity();
+                if (!success && ExtraDataUtil::EnsureTransferInventoryIdentity(callerActor, weap, expectedUniqueID))
+                    success = hasExpectedIdentity();
             } else {
                 std::uint32_t containerListCount = 0u;
-                auto containerEntry = ExtraDataUtil::GetInventoryEntry(weaponContainer, weap);
                 if (containerEntry && containerEntry->extraLists)
                     for (auto* xList : *containerEntry->extraLists)
                         if (xList) ++containerListCount;
-                spdlog::error("{} could not be transferred from the stored-weapon container (instance {:04X}, container entry: {}, extra lists: {}, transfer list: {})",
-                    weap->GetFullName(), expectedUniqueID, containerEntry != nullptr, containerListCount, xDataList != nullptr);
+                spdlog::error("{} catch aborted: exact instance {:04X} has no safe transfer list in its stored-weapon container (entry: {}, count delta: {}, extra lists: {})",
+                    weap->GetFullName(), expectedUniqueID, containerEntry != nullptr, containerEntry ? containerEntry->countDelta : 0, containerListCount);
             }
-        } else if (weap && callerParent == GetCarrier()) {
+            if (success) {
+                spdlog::debug("{} instance {:04X} catched from the stored-weapon container and verified in {}'s inventory", weap->GetFullName(), expectedUniqueID, callerActor->GetName());
+            } else if (transferList) {
+                spdlog::error("{} could not be transferred from the stored-weapon container (instance {:04X}, container entry: {})",
+                    weap->GetFullName(), expectedUniqueID, ExtraDataUtil::GetInventoryEntry(weaponContainer, weap) != nullptr);
+            }
+        } else if (weap && HoldsWeapon(callerActor)) {
+            const auto expectedUniqueID = static_cast<std::uint16_t>(smartWeapon.relicIdentity & 0xFFFFu);
+            if (!ExtraDataUtil::EnsureInventoryIdentity(callerActor, weap, expectedUniqueID))
+                spdlog::debug("{} instance {:04X} could not be verified in {}'s inventory", weap->GetFullName(), expectedUniqueID, callerActor->GetName());
             spdlog::debug("{} catched from inventory", weap->GetFullName());
             success = true;
         } else spdlog::error("could not find the {}", weap->GetFullName());
@@ -717,6 +830,7 @@ void ThrownSmartWeapon::PostImpact(RE::ArrowProjectile* a_this, RE::Projectile::
             stuckedActor = victim->GetHandle();
         }
         stuckedBone.reset(a_impactData->damageRootNode);
+        stuckedCellID = a_this->GetParentCell() ? a_this->GetParentCell()->GetFormID() : 0u;
     //    for (auto& impact : rtData.impacts) if (impact) impact->impactResult = RE::ImpactResult::kStick;
         spdlog::debug("{} is sticked to {}!", projectile->GetName(), stuckedBone ? stuckedBone->name : "NULL");
     } else if (itWillBounce) {

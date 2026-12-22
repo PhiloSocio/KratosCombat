@@ -84,6 +84,7 @@ public:
         REL::Relocation<std::uintptr_t> CharacterVtbl2{ RE::VTABLE_Character[2] };
 
         _Update                 = ActorVtbl.write_vfunc(0xAD, Update);
+        _CharacterUpdate        = CharacterVtbl.write_vfunc(0xAD, CharacterUpdate);
         _CharacterProcessEvent  = CharacterVtbl2.write_vfunc(0x01, CharacterProcessEvent);
 //      _UnequipItem            = PlayerActorVtbl.write_vfunc(0xA1, UnequipItem);
         _OnEquipItem            = ActorVtbl.write_vfunc(0xB2, OnEquipItem);
@@ -93,6 +94,7 @@ public:
     }
 private:
     static void Update(RE::Actor* a_this, const float a_delta);
+    static void CharacterUpdate(RE::Actor* a_this, const float a_delta);
     static EventChecker CharacterProcessEvent(RE::BSTEventSink<RE::BSAnimationGraphEvent>* a_this, const RE::BSAnimationGraphEvent* a_event, RE::BSTEventSource<RE::BSAnimationGraphEvent>* a_source);
 //  static void UnequipItem(RE::Actor* a_this, std::uint64_t a_arg1, RE::TESBoundObject* a_object);
     static void OnEquipItem(RE::Actor* a_this, bool a_playAnim);
@@ -101,6 +103,7 @@ private:
     static RE::ObjectRefHandle DropObject(RE::Actor* a_this, const RE::TESBoundObject* a_object, RE::ExtraDataList* a_extraList, std::int32_t a_count, const RE::NiPoint3* a_dropLoc = 0, const RE::NiPoint3* a_rotate = 0);
 
     static inline REL::Relocation<decltype(Update)>                _Update;
+    static inline REL::Relocation<decltype(CharacterUpdate)>       _CharacterUpdate;
     static inline REL::Relocation<decltype(CharacterProcessEvent)> _CharacterProcessEvent;
 //  static inline REL::Relocation<decltype(UnequipItem)>           _UnequipItem;
     static inline REL::Relocation<decltype(OnEquipItem)>           _OnEquipItem;

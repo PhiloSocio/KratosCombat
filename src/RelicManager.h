@@ -6,6 +6,7 @@
 #include "Actors/Kratos.h"
 #include "Actors/Capabilities/Rager.h"
 #include "Actors/Capabilities/Thrower.h"
+#include "Actors/Capabilities/Aimer.h"
 #include "Actors/NPCAIManager.h"
 
 using namespace ExtraDataUtil;
@@ -137,17 +138,30 @@ public:
         std::optional<RelicIdentity> relatedIdentity;
         std::uint32_t candidateCount = 0u;
         std::uint32_t relatedCount = 0u;
+        bool onlyBelongsToOther = false;
         for (const auto& [identity, relic] : activeRelics) {
             if (!relic || GetRelicBaseFormID(*relic) != formID)
                 continue;
             ++candidateCount;
             onlyIdentity = identity;
-            if (involvesActor(relic->GetWielder()) || involvesActor(relic->GetLastWielder()) || involvesActor(relic->GetOwner())) {
+            const bool related = involvesActor(relic->GetWielder()) || involvesActor(relic->GetLastWielder()) || involvesActor(relic->GetOwner());
+            const auto carrier = relic->GetCarrier();
+            const auto relicOwner = relic->GetOwner();
+            onlyBelongsToOther = !related && ((carrier && carrier->GetActor() != a_actor) || (relicOwner && relicOwner->GetActor() && !relicOwner->GetActor()->IsPlayerRef() && relicOwner->GetActor() != a_actor));
+            if (related) {
                 ++relatedCount;
                 relatedIdentity = identity;
             }
         }
-        if (candidateCount == 1u) return onlyIdentity;
+        if (candidateCount == 1u) {
+            if (onlyBelongsToOther && !a_actor->IsPlayerRef()) {
+                spdlog::debug("FindRegisteredRelicByForm: {} has one registered relic {:x} but it belongs to another actor", a_actor->GetName(), *onlyIdentity);
+                return std::nullopt;
+            }
+            spdlog::debug("FindRegisteredRelicByForm: {} resolved {:x} as the only registered relic of its form", a_actor->GetName(), *onlyIdentity);
+            return onlyIdentity;
+        }
+        spdlog::debug("FindRegisteredRelicByForm: {} candidates {} related {} for form {:08X}", a_actor->GetName(), candidateCount, relatedCount, formID);
         if (relatedCount == 1u) return relatedIdentity;
         return std::nullopt;
     }
@@ -200,6 +214,8 @@ public:
         if (!existing)
             existing = FindRegisteredRelicByForm(a_actor, obj);
         if (existing) {
+            if (!a_isLeft)
+                (void)ExtraDataUtil::StampWornIdentity(a_actor, obj, static_cast<std::uint16_t>(*existing & 0xFFFFu));
             spdlog::debug("{} found existing relicID {:08x}", a_actor->GetName(), existing.value());
             return existing;
         }
@@ -640,7 +656,7 @@ public:
         if (auto wielder = relic->GetWielder(); wielder && (a_isPlayerDrop || wielder->GetActor() == a_actor))
             relic->SetWielder(nullptr);
 
-        relic->currentReference = a_droppedReference;
+        relic->SetCurrentReference(a_droppedReference);
 
         spdlog::info("{} type relic {} dropped by {} at reference {:08X}; callable reference recorded",
             static_cast<std::uint8_t>(relic->GetType()), relic->weap->GetFullName(), a_actor->GetName(), a_droppedReference->formID);
@@ -705,7 +721,7 @@ public:
     }
     void OnEquip(RE::Actor* a_actor, RE::TESBoundObject* a_object)
     {
-        if (!a_actor || !Config::SpecialWeapon) return;
+        if (!a_actor || !a_actor->IsHumanoid() || !Config::SpecialWeapon) return;
         if (!a_object || !a_object->IsWeapon()) return;
 
         BaseActor* activeActor = a_actor->IsPlayerRef() ? GetOrInitializePlayer() : GetActiveActor(a_actor->GetHandle());
@@ -714,7 +730,9 @@ public:
                 spdlog::warn("weird, {} player is not an active actor!", a_actor->GetName());
                 return;
             } else {
+#ifndef NPC_AI_TESTS
                 spdlog::debug("{} is not an active actor", a_actor->GetName());
+#endif
                 activeActor = nullptr;
             }
         }
@@ -729,6 +747,9 @@ public:
         if (rWeapon == a_object) {
             const auto relicID = GetRelicIdentity(a_actor, rWeapon).value_or(0x0);
             if (relicID == 0x0) {
+#ifdef NPC_AI_TESTS
+                if (!a_actor->IsPlayerRef()) return;
+#endif
                 spdlog::warn("{} relic ID is not valid", rWeapon->GetFullName());
                 return;
             }
@@ -787,13 +808,24 @@ public:
             return;
         }
 
-        if (activeActor && activeActor->IsValid() && activeActor->IsInRage()) {
-            if (auto rager = activeActor->GetCapabilityAs<Rager>(); rager && !rager->IsWantFinishRage())
-                activeActor->EndRage(false, false, false);
-        }
+        if (activeActor && activeActor->IsValid()) {
+            if (activeActor->IsInRage()) {
+                if (auto rager = activeActor->GetCapabilityAs<Rager>(); rager && !rager->IsWantFinishRage())
+                    activeActor->EndRage(false, false, false);
+            }
 
-        if (activeActor && activeActor->IsValid() && rWeapon == a_object)
-            activeActor->OnEquip(activeRelic);
+            if (rWeapon == a_object)
+                activeActor->OnEquip(activeRelic);
+
+            if (auto aimer = activeActor->GetCapabilityAs<Aimer>(); aimer) {
+                if (!aimer->IsWeaponValid())
+                    activeActor->AimStop();
+                else if (activeActor->IsWantAim())
+                    activeActor->AimStart();
+                else
+                    activeActor->AimStop();
+            }
+        }
 
         if (a_actor->IsPlayer()) {
             const auto rightRelic = activeActor ? activeActor->GetRightHandRelic() : nullptr;
@@ -807,7 +839,9 @@ public:
 
         BaseActor* activeActor = a_actor->IsPlayerRef() ? GetOrInitializePlayer() : GetActiveActor(a_actor->GetHandle());
         if (!activeActor) {
+#ifndef NPC_AI_TESTS
             spdlog::error("{} is not an active actor", a_actor->GetName());
+#endif
             return;
         }
 
@@ -948,6 +982,7 @@ public:
         case "attackStop"_h:
         case "IdleStop"_h:
         case "CastOKStop"_h:
+        case "ThrowAttackEnd"_h:
         case "throwAttackReady"_h:
         case "throwPowerAttackReady"_h:
         case "throwAttackEndStart"_h:
@@ -1114,6 +1149,12 @@ public:
             case "InsertDraupnir"_h:
                 activeActor->ThrowWeapon(RotationType::kNone, ThrowType::kMelee);
                 break;
+            case "ThrowAttackEnd"_h:
+                if (auto aimer = activeActor->GetCapabilityAs<Aimer>(); aimer) {
+                    if (!aimer->IsWeaponValid() || !activeActor->IsWantAim())
+                        activeActor->AimStop();
+                }
+                break;
             case "RainOfSpear"_h:
                 activeActor->ThrowWeapon(RotationType::kNone, ThrowType::kArtilleryThrow);
                 break;
@@ -1129,6 +1170,14 @@ public:
                     activeActor->RestoreRageDirect(-(Config::RageDamageRate->value * 0.25f), false);
                 if (Config::IsAdvancedThrowingInstalled) {
                     activeActor->StopChargingThrow();
+                }
+                if (auto aimer = activeActor->GetCapabilityAs<Aimer>(); aimer) {
+                    if (!aimer->IsWeaponValid())
+                        activeActor->AimStop();
+                    else if (activeActor->IsWantAim())
+                        activeActor->AimStart();
+                    else
+                        activeActor->AimStop();
                 }
         //    activeActor->OnCombatReadyStateStart();
 #ifdef EXPERIMENTAL_SHIELD
@@ -1204,8 +1253,10 @@ public:
     }
     void UpdatePlayer(RE::PlayerCharacter* a_player, float a_delta)
     {
-        if (GetOrInitializePlayer()) {
-            player->Update(a_delta);
+        const auto activePlayer = GetOrInitializePlayer();
+        NPCAIManager::GetSingleton().Update();
+        if (activePlayer) {
+            activePlayer->Update(a_delta);
         }
 
         for (auto& relic : activeRelics) {
@@ -1226,7 +1277,129 @@ public:
         }
     }
 
+    void LateUpdateNPC(RE::Actor* a_this)
+    {
+        if (!a_this || a_this->IsPlayerRef())
+            return;
+
+        if (auto it = activeActors.find(a_this->GetHandle()); it != activeActors.end() && it->second)
+            it->second->LateUpdate();
+    }
+
+#ifdef NPC_AI_TESTS
+    static constexpr float kCombatConversionInterval = 3.f;
+    static constexpr float kCombatConversionDuration = 1.0e9f;
+
+    RelicWeapon* RegisterActorWeapon(RE::Actor* a_actor, const RelicType a_type)
+    {
+        if (!a_actor || a_actor->IsPlayerRef() || a_type == RelicType::kNone)
+            return nullptr;
+        const auto actorName = a_actor->GetName();
+        if (a_actor->IsDead())
+            return nullptr;
+
+        auto activeActor = GetOrCreateActiveActor(a_actor->GetHandle());
+        if (!activeActor) {
+            spdlog::warn("[NPCTEST] failed to create the active actor for {}", actorName);
+            return nullptr;
+        }
+        if (!a_actor->Is3DLoaded())
+            return nullptr;
+
+        const auto object = a_actor->GetEquippedObject(false);
+        const auto weapon = object ? object->As<RE::TESObjectWEAP>() : nullptr;
+        if (!weapon || weapon->formID == 0x0)
+            return nullptr;
+        if (!weapon->IsMelee())
+            return nullptr;
+
+        if (const auto existing = activeActor->GetRightHandRelic())
+            return existing;
+
+        const auto changes = a_actor->GetInventoryChanges();
+        if (!changes)
+            return nullptr;
+
+        auto relicPtr = RelicFactory::Create(a_type, weapon);
+        if (!relicPtr) {
+            spdlog::warn("[NPCTEST] failed to create relic type {} for {} using {} ({:08X})", static_cast<std::uint8_t>(a_type), actorName, weapon->GetFullName(), weapon->formID);
+            return nullptr;
+        }
+
+        std::uint16_t uniqueID = static_cast<std::uint16_t>(changes->GetNextUniqueID());
+        RelicWeapon* registered = nullptr;
+        RelicIdentity identity = 0x0;
+        {
+            WriteLocker lock(activeRelicsMapLock);
+            for (std::uint32_t attempt = 0u; attempt < 0xFFFFu; ++attempt, ++uniqueID) {
+                if (uniqueID == 0u)
+                    continue;
+                if (!activeRelics.contains(MakeRelicIdentity(weapon->formID, uniqueID)))
+                    break;
+            }
+            identity = MakeRelicIdentity(weapon->formID, uniqueID);
+            if (uniqueID == 0u || activeRelics.contains(identity)) {
+                spdlog::warn("[NPCTEST] no free unique ID for {} on {}", weapon->GetFullName(), actorName);
+                return nullptr;
+            }
+
+            relicPtr->relicIdentity = identity;
+            registered = relicPtr.get();
+            activeRelics.emplace(identity, std::move(relicPtr));
+        }
+
+        registered->SetOwner(activeActor);
+        registered->OnEquip(activeActor);
+        activeActor->OnEquip(registered);
+        spdlog::info("[NPCTEST] {} is registered as type {} relic for {} ({:x})", weapon->GetFullName(), static_cast<std::uint8_t>(a_type), actorName, identity);
+        return registered;
+    }
+    void ConvertPlayerCombatTargets()
+    {
+        const auto playerCharacter = RE::PlayerCharacter::GetSingleton();
+        if (!playerCharacter || !GetOrInitializePlayer())
+            return;
+        if (!playerCharacter->IsInCombat())
+            return;
+
+        if (!playerCharacter->GetCombatGroup())
+            return;
+
+        const auto targetHandles = ObjectUtil::Actor::GetNearCombatTargetHandles<std::vector<RE::ActorHandle>>(playerCharacter, FLT_MAX);
+        for (const auto& handle : targetHandles) {
+            const auto target = handle.get().get();
+            if (!target)
+                continue;
+            if (target->IsPlayerRef() || target->IsDead() || !target->IsHumanoid())
+                continue;
+
+            RegisterActorWeapon(target, RelicType::kLeviathanAxe);
+        }
+    }
+    void StartCombatTargetConversion()
+    {
+        if (combatConversionTaskID != 0u)
+            return;
+
+        combatConversionTaskID = NPCAIManager::GetSingleton().GetTaskManager().AddPeriodicTask(
+            kCombatConversionDuration, kCombatConversionInterval, []() { RelicManager::GetSingleton()->ConvertPlayerCombatTargets(); });
+        if (combatConversionTaskID)
+            spdlog::info("[NPCTEST] combat target conversion started (task {}, interval {:.2f}s)", combatConversionTaskID, kCombatConversionInterval);
+        else
+            spdlog::error("[NPCTEST] failed to schedule combat target conversion");
+    }
+    void StopCombatTargetConversion()
+    {
+        NPCAIManager::GetSingleton().GetTaskManager().CancelTask(combatConversionTaskID);
+        combatConversionTaskID = 0u;
+    }
+#endif
+
 private:
+#ifdef NPC_AI_TESTS
+    AsyncUtil::TaskManager::TaskID combatConversionTaskID = 0u;
+#endif
+
     Lock activeActorsMapLock;
     Lock activeRelicsMapLock;
 
@@ -1459,7 +1632,7 @@ private:
             if (saved.currentReferenceFormID != 0x0 && saved.currentReferenceFormID != saved.weaponContainerFormID) {
                 auto currentReference = resolveReference(saved.currentReferenceFormID);
                 if (currentReference) {
-                    relicRuntime->currentReference = currentReference;
+                    relicRuntime->SetCurrentReference(currentReference);
                 } else {
                     unresolved = true;
                     spdlog::warn("RestoreRelics: current reference {:x} could not be resolved for relic {:x}", saved.currentReferenceFormID, identity);
@@ -1561,6 +1734,9 @@ private:
             }
         }
 
+#ifdef NPC_AI_TESTS
+        StopCombatTargetConversion();
+#endif
         activeRelics.clear();
         activeActors.clear();
 
@@ -2017,6 +2193,9 @@ private:
 
             if (playerPtr && playerPtr->IsValid()) {
                 player = playerPtr.get();
+#ifdef NPC_AI_TESTS
+                StartCombatTargetConversion();
+#endif
             } else {
                 playerPtr.reset();
             }
@@ -2033,15 +2212,13 @@ private:
             return nullptr;
         }
         if (inserted)
-            spdlog::debug("active actor {} created", it->second->GetActor()->GetName());
-        spdlog::debug("active actor {} exists", it->second->GetActor()->GetName());
+            spdlog::info("[NPCAI] active actor {} created ({:08X})", it->second->GetActor()->GetName(), it->second->GetActor()->formID);
         return it->second.get();
     }
 
     BaseActor* GetActiveActor(RE::ActorHandle a_actorHandle)
     {
         if (auto it = activeActors.find(a_actorHandle); it != activeActors.end() && it->second && it->second->IsValid()) {
-            spdlog::debug("active actor {} exists", it->second->GetActor()->GetName());
             return it->second.get();
         }
         return nullptr;
@@ -2049,6 +2226,11 @@ private:
 
     RelicManager()
     {
+#ifdef NPC_AI_TESTS
+        spdlog::info("[NPCTEST] harness is compiled in");
+#else
+        spdlog::info("[NPCTEST] harness is NOT compiled in");
+#endif
         activeActors.reserve(64);
         activeRelics.reserve(256);
 

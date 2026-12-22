@@ -456,6 +456,17 @@ namespace
                 EndRows();
             }
         }
+
+        if (Group(0xf1a1u, "Aim state", "combat-aim")) {
+            if (BeginRows("combat-aim-rows")) {
+                changes.changed |= FloatRow("aim-movement-speed", "Movement speed while aiming", Config::AimMovementSpeed, 0.f, 100.f, "%.0f");
+                changes.changed |= CheckboxRow("aim-draw-crosshair", "Draw aim crosshair", Config::DrawCrosshair,
+                    "Draws a distance-scaled crosshair point while the player is aiming.");
+                changes.changed |= FloatRow("aim-crosshair-min-size", "Crosshair size (far)", Config::CrosshairMinDistSize, 1.f, 32.f, "%.1f");
+                changes.changed |= FloatRow("aim-crosshair-max-size", "Crosshair size (near)", Config::CrosshairMaxDistSize, 1.f, 32.f, "%.1f");
+                EndRows();
+            }
+        }
         FinishPage(changes);
     }
 
@@ -840,6 +851,11 @@ void Config::ReadConfig(std::filesystem::path a_path)
     ReadIntSetting(ini, "Main", "iDraupnirExplodableCount", DraupnirSpearCount);
     ReadFloatSetting(ini, "Main", "fDraupnirExplosionsInterval", DraupnirExplosionsInterval);
 
+    ReadFloatSetting(ini, "Aim", "fAimMovementSpeed", AimMovementSpeed);
+    ReadBoolSetting(ini, "Aim", "bDrawCrosshair", DrawCrosshair);
+    ReadFloatSetting(ini, "Aim", "fCrosshairMinDistSize", CrosshairMinDistSize);
+    ReadFloatSetting(ini, "Aim", "fCrosshairMaxDistSize", CrosshairMaxDistSize);
+
     ReadBoolSetting(ini, "Trails", "bDrawTrails", DrawTrails);
     ReadBoolSetting(ini, "Trails", "bUsePrecisionTrails", UsePrecisionTrails);
     ReadFloatSetting(ini, "Trails", "fTrailColorMult", TrailColorScaleMult);
@@ -952,6 +968,11 @@ void Config::SaveConfig()
     WriteFloatSetting(ini, "Main", "fChargeMagnitude", ChargeMagnitude);
     WriteIntSetting(ini, "Main", "iDraupnirExplodableCount", DraupnirSpearCount + 1u);
     WriteFloatSetting(ini, "Main", "fDraupnirExplosionsInterval", DraupnirExplosionsInterval);
+
+    WriteFloatSetting(ini, "Aim", "fAimMovementSpeed", AimMovementSpeed);
+    WriteBoolSetting(ini, "Aim", "bDrawCrosshair", DrawCrosshair);
+    WriteFloatSetting(ini, "Aim", "fCrosshairMinDistSize", CrosshairMinDistSize);
+    WriteFloatSetting(ini, "Aim", "fCrosshairMaxDistSize", CrosshairMaxDistSize);
 
     WriteBoolSetting(ini, "Trails", "bDrawTrails", DrawTrails);
     WriteBoolSetting(ini, "Trails", "bUsePrecisionTrails", UsePrecisionTrails);
@@ -1187,11 +1208,17 @@ bool Config::CheckForms()
 std::optional<bool> APIs::Request()
 {
     std::optional<bool> result;
-//  if (!tdm) {
-//      tdm = reinterpret_cast<TDM_API::IVTDM1*>(TDM_API::RequestPluginAPI(TDM_API::InterfaceVersion::V1));
-//      if (tdm) spdlog::debug("TDM API loaded");
-//      else spdlog::error("TDM API failed to load");
-//  }
+    if (!tdm) {
+        tdm = reinterpret_cast<TDM_API::IVTDM2*>(TDM_API::RequestPluginAPI(TDM_API::InterfaceVersion::V2));
+        if (tdm) {
+            spdlog::info("Requesting TDM API ok");
+            Config::IsTrueDirectionalMovementInstalled = true;
+        } else {
+            spdlog::warn("Requesting TDM API not ok");
+        }
+    } else {
+        spdlog::debug("TDM API is already loaded");
+    }
     if (!precision) {
         precision = reinterpret_cast<PRECISION_API::IVPrecision5*>(PRECISION_API::RequestPluginAPI(PRECISION_API::InterfaceVersion::V5));
         if (precision) {

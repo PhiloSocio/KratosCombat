@@ -44,6 +44,7 @@ public:
     [[nodiscard]] RE::Actor* GetThrowerActor() const;
     [[nodiscard]] ThrowState GetThrowState() const noexcept { return lastThrownWeapon ? lastThrownWeapon->GetThrowState() : ThrowState::kNone; }
     [[nodiscard]] RE::TESObjectREFR* GetWeaponContainer() const noexcept { return droppedWeaponKeep.get().get(); }
+    RE::TESObjectREFR* EnsureWeaponContainer(RE::Actor* a_nearActor);
     [[nodiscard]] ThrownWeapon* GetThrownWeapon(RE::Projectile* a_projectile) const noexcept;
     [[nodiscard]] ThrownWeapon* GetLastThrownWeapon() const noexcept { return lastThrownWeapon; }
     [[nodiscard]] bool HasActiveThrownWeapon() const noexcept;

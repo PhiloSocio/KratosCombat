@@ -4,6 +4,7 @@
 #ifdef KRATOS_COMBAT_3
     #include "Assets.h"
     #include "RelicManager.h"
+    #include "Actors/Capabilities/Aimer.h"
 #else
     #include "MainKratosCombat.h"
     using RageType = Kratos::Rage;
@@ -681,20 +682,66 @@ EventChecker InputEventTracker::ProcessEvent(RE::InputEvent* const *a_event, RE:
         if (!playerCharacter) return EventChecker::kContinue;
 
 #ifdef KRATOS_COMBAT_3
-        auto manager = Assets::GetSingleton();
+        auto assets = Assets::GetSingleton();
 #else
         auto manager = Kratos::GetSingleton();
 #endif
-        if (!manager) return EventChecker::kContinue;
+        if (!assets) return EventChecker::kContinue;
 
         if (auto button = static_cast<RE::ButtonEvent*>(event); button) {
             auto device = event->device.get();
+            const auto controlMap = RE::ControlMap::GetSingleton();
+            const auto userEvents = RE::UserEvents::GetSingleton();
+            const auto isRightAttackButton = controlMap && userEvents && keyCode == controlMap->GetMappedKey(userEvents->rightAttack, device);
             keyCode = GetOffsettedKeyCode(keyCode, device);
             if (keyCode == Config::AxeCallKey) {
-                if (button->IsDown()) {playerCharacter->AddSpell(manager->SpellAxeCallButton); playerCharacter->SetGraphVariableBool("bPressingCallButton", true);}
-                else if (button->IsUp()) {playerCharacter->RemoveSpell(manager->SpellAxeCallButton); playerCharacter->SetGraphVariableBool("bPressingCallButton", false);}
+                if (button->IsDown()) {playerCharacter->AddSpell(assets->SpellAxeCallButton); playerCharacter->SetGraphVariableBool("bPressingCallButton", true);}
+                else if (button->IsUp()) {playerCharacter->RemoveSpell(assets->SpellAxeCallButton); playerCharacter->SetGraphVariableBool("bPressingCallButton", false);}
             }
 #ifdef KRATOS_COMBAT_3
+            else if (keyCode == Config::AimKey) {
+                auto relicManager = RelicManager::GetSingleton();
+                auto playerActor = relicManager ? relicManager->GetPlayer() : nullptr;
+                if (playerActor && playerActor->IsValid()) {
+                    if (button->IsDown()) {
+                        playerActor->SetWantAim(true);
+                        playerActor->DoAction(ActionType::kAimStart);
+                    } else if (button->IsUp()) {
+                        playerActor->SetWantAim(false);
+                        playerActor->DoAction(ActionType::kAimStop);
+                    }
+                }
+            }
+            else if (isRightAttackButton) {
+                auto relicManager = RelicManager::GetSingleton();
+                auto playerActor = relicManager ? relicManager->GetPlayer() : nullptr;
+                if (playerActor && playerActor->IsValid()) {
+                    if (button->IsDown()) {
+                        if (playerActor->IsWantAim()) {
+                            playerCharacter->SetGraphVariableBool("bIsPressingAttackButton", true);
+                            playerCharacter->NotifyAnimationGraph("throwAttackTrigger");
+                        }
+                    } else if (button->IsUp()) {
+                        playerCharacter->SetGraphVariableBool("bIsPressingAttackButton", false);
+                        playerCharacter->NotifyAnimationGraph("throwAttackRelease");
+                    }
+                }
+            }
+            else if (keyCode == Config::PowerAttackKey) {
+                auto relicManager = RelicManager::GetSingleton();
+                auto playerActor = relicManager ? relicManager->GetPlayer() : nullptr;
+                if (playerActor && playerActor->IsValid()) {
+                    if (button->IsDown()) {
+                        if (playerActor->IsWantAim()) {
+                            playerCharacter->SetGraphVariableBool("bIsPressingPowerAttackButton", true);
+                            playerCharacter->NotifyAnimationGraph("throwPowerAttackTrigger");
+                        }
+                    } else if (button->IsUp()) {
+                        playerCharacter->SetGraphVariableBool("bIsPressingPowerAttackButton", false);
+                        playerCharacter->NotifyAnimationGraph("throwPowerAttackRelease");
+                    }
+                }
+            }
 #else
             else if (keyCode == Config::AimKey) {
                 if (button->IsDown()) {manager->Aim(true); playerCharacter->AddSpell(manager->SpellAimButton);/* playerCharacter->SetGraphVariableBool("bIsAiming", true);*/}
@@ -702,20 +749,20 @@ EventChecker InputEventTracker::ProcessEvent(RE::InputEvent* const *a_event, RE:
             }
 #endif
             else if (keyCode == Config::RunicKey) {
-                if (button->IsDown()) {playerCharacter->AddSpell(manager->SpellRunicButton);}
-                else if (button->IsUp()) {playerCharacter->RemoveSpell(manager->SpellRunicButton);}
+                if (button->IsDown()) {playerCharacter->AddSpell(assets->SpellRunicButton);}
+                else if (button->IsUp()) {playerCharacter->RemoveSpell(assets->SpellRunicButton);}
             }
             else if (keyCode == Config::FinisherKey) {
-                if (button->IsDown()) {playerCharacter->AddSpell(manager->SpellFinisherButton);}
-                else if (button->IsUp()) {playerCharacter->RemoveSpell(manager->SpellFinisherButton);}
+                if (button->IsDown()) {playerCharacter->AddSpell(assets->SpellFinisherButton);}
+                else if (button->IsUp()) {playerCharacter->RemoveSpell(assets->SpellFinisherButton);}
             }
             else if (keyCode == Config::MediumDistanceKey) {
-                if (button->IsDown()) {playerCharacter->AddSpell(manager->SpellMidDistButton);}
-                else if (button->IsUp()) {playerCharacter->RemoveSpell(manager->SpellMidDistButton);}
+                if (button->IsDown()) {playerCharacter->AddSpell(assets->SpellMidDistButton);}
+                else if (button->IsUp()) {playerCharacter->RemoveSpell(assets->SpellMidDistButton);}
             }
             else if (keyCode == Config::LongDistanceKey) {
-                if (button->IsDown()) {playerCharacter->AddSpell(manager->SpellLongDistButton);}
-                else if (button->IsUp()) {playerCharacter->RemoveSpell(manager->SpellLongDistButton);}
+                if (button->IsDown()) {playerCharacter->AddSpell(assets->SpellLongDistButton);}
+                else if (button->IsUp()) {playerCharacter->RemoveSpell(assets->SpellLongDistButton);}
             }
         }
     } return EventChecker::kContinue;

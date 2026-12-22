@@ -24,6 +24,7 @@ public:
     void Update(float a_delta) override;
     [[nodiscard]] float GetImpulsePower(const float a_mass) noexcept;     //  [mN.s] (linear impulse)
     [[nodiscard]] float GetChargeMultiplier() const noexcept;
+    [[nodiscard]] float GetAccuracyFactor() noexcept;
 
     bool IsThrowing(const ThrowType a_type = ThrowType::kAny) noexcept;
     void StartChargingThrow() noexcept;

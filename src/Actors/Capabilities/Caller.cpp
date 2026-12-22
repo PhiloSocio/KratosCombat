@@ -17,27 +17,26 @@ void Caller::CallWeapon(SmartRelicWeapon* a_weaponToCall)
             std::optional<float> delay = (weaponToCall && weaponToCall->GetType() == RelicType::kMjolnir) ? Config::MjolnirArrivingDelay : std::nullopt;
             if (auto wielder = weaponToCall->GetWielder()) {
                 if (auto wielderActor = wielder->GetActor(); wielderActor && wielderActor != parent->GetActor()) {
-                    auto taskInterface = SKSE::GetTaskInterface();
-                    if (!taskInterface) {
-                        spdlog::error("can't queue forced weapon call inventory transfer on the main thread");
+                    auto container = weaponToCall ? weaponToCall->EnsureWeaponContainer(wielderActor) : nullptr;
+                    if (!container) {
+                        spdlog::error("{} can't be forcefully called from {}: no weapon container", weaponToCall->weap->fullName, wielderActor->GetName());
                     } else if (success = weaponToCall->Call(this, false); success) {
-                        const auto actorHandle = wielderActor->GetHandle();
-                        const auto container = weaponToCall->GetWeaponContainer();
-                        const auto containerHandle = container ? container->CreateRefHandle() : RE::ObjectRefHandle();
                         const auto weaponForm = weaponToCall->GetWeapon();
-                        const auto relicUniqueID = RelicManager::GetRelicUniqueID(*weaponToCall);
-                        taskInterface->AddTask([actorHandle, containerHandle, weaponForm, relicUniqueID]() {
-                            auto actor = actorHandle.get().get();
-                            if (!actor || !weaponForm) return;
+                        const auto relicUniqueID = static_cast<std::uint16_t>(weaponToCall->relicIdentity & 0xFFFFu);
+                        (void)ExtraDataUtil::StampWornIdentity(wielderActor, weaponForm, relicUniqueID);
+                        ObjectUtil::Actor::UnEquipItem(wielderActor, false, false, false, true, true, true);
+                        ObjectUtil::Actor::ResetEquipAnimationAfter(100, wielderActor);
+                        auto xDataList = ExtraDataUtil::FindBaseExtraList(wielderActor, weaponForm);
+                        if (xDataList && relicUniqueID != 0u && !ExtraDataUtil::IsWornList(xDataList)
+                            && !ExtraDataUtil::SetRelicIdentity(xDataList, weaponForm->formID, relicUniqueID))
+                            spdlog::warn("Caller: {} identity {:04X} could not be stamped onto its inventory list", weaponForm->GetFullName(), relicUniqueID);
+                        wielderActor->RemoveItem(weaponForm, 1, RE::ITEM_REMOVE_REASON::kStoreInContainer, xDataList, container);
+                        if (relicUniqueID != 0u && ExtraDataUtil::GetInventoryEntry(container, weaponForm)
+                            && !ExtraDataUtil::EnsureInventoryIdentity(container, weaponForm, relicUniqueID))
+                            spdlog::warn("Caller: {} identity {:04X} could not be verified in its stored-weapon container", weaponForm->GetFullName(), relicUniqueID);
 
-                            if (!ExtraDataUtil::EnsureInventoryIdentity(actor, weaponForm, relicUniqueID))
-                                spdlog::warn("Caller: {} identity {:04X} could not be verified in {}'s inventory", weaponForm->GetFullName(), relicUniqueID, actor->GetName());
-                            auto xDataList = ExtraDataUtil::FindTransferExtraList(actor, weaponForm, relicUniqueID);
-                            if (!xDataList)
-                                spdlog::warn("Caller: {} has no unique ID list, its identity may change after pickup!", weaponForm->GetFullName());
-
-                            actor->RemoveItem(weaponForm, 1, RE::ITEM_REMOVE_REASON::kStoreInContainer, xDataList, containerHandle.get().get());
-                        });
+                        wielder->SetRightHandRelic(nullptr);
+                        weaponToCall->SetWielder(nullptr);
                         spdlog::info("weapon forcefully called from {}", wielderActor->GetName());
                     } else {
                         spdlog::info("{} has failed to forcefully call {}", parent->GetActor()->GetName(), weaponToCall->weap->fullName);
@@ -58,13 +57,19 @@ void Caller::CallWeapon(SmartRelicWeapon* a_weaponToCall)
 RelicWeapon* Caller::FindCallableRelic() const noexcept
 {
     RelicWeapon* bestOption = nullptr;
+    const auto parentAVO = parent->GetActor() ? parent->GetActor()->AsActorValueOwner() : nullptr;
+    const float alterationLevel = parentAVO ? parentAVO->GetActorValue(RE::ActorValue::kAlteration) : this->alterationLevel;
     if (const auto& knownRelics = parent->GetKnownRelics(); !knownRelics.empty()) {
         std::vector<CallableOption> options;
         for (uint16_t i = 0u; i < knownRelics.size(); ++i) {
             auto relic = RelicManager::GetSingleton()->GetActiveRelic(knownRelics[i]);
             if (!relic || !relic->HasAbility(RelicAbility::kCallable)) continue;
             auto owner = relic->GetOwner();
-            const bool isDropped = relic->currentReference != nullptr;
+            if (relic->GetWielder() && relic->currentReference) {
+                relic->currentReference = nullptr;
+                relic->currentReferenceHandle = RE::ObjectRefHandle();
+            }
+            const bool isDropped = relic->ValidateCurrentReference();
             const bool wasOwnedByParent = owner == parent || relic->GetLastWielder() == parent || relic->GetWielder() == parent;
             const auto throwableRelic = relic->As<ThrowableRelicWeapon>();
             if (isDropped) {
@@ -98,6 +103,8 @@ RelicWeapon* Caller::FindCallableRelic() const noexcept
                     if (thrownRelic->HasActiveThrownWeapon()) {
                         if (carrier && carrier != parent) {
                             options.emplace_back(relic, CallableOption::State::kStolen, i);
+                        } else if (carrier == parent) {
+                            options.emplace_back(relic, CallableOption::State::kSheathed, i);
                         } else {
                             options.emplace_back(relic, CallableOption::State::kIdle, i);
                         }
@@ -150,6 +157,8 @@ RelicWeapon* Caller::FindCallableRelic() const noexcept
                 }
             );
             bestOption = options.front().weapon;
+            for (const auto& option : options)
+                spdlog::debug("callable option: {} state {} recency {}", option.weapon->weap->GetFullName(), static_cast<std::uint8_t>(option.state), option.recency);
         }
     } return bestOption;
 }

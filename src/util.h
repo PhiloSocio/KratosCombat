@@ -413,6 +413,20 @@ namespace ExtraDataUtil //  huge thanks to D7ry
     X(RE::ExtraEnchantment,      ExtraDataType::kEnchantment)       \
     X(RE::ExtraTextDisplayData,  ExtraDataType::kTextDisplayData)
 
+    [[nodiscard]] inline std::size_t GetExtraDataListRuntimeSize()
+    {
+    #if defined(EXCLUSIVE_SKYRIM_SE) || defined(EXCLUSIVE_SKYRIM_VR)
+        return 0x18;
+    #elif defined(EXCLUSIVE_SKYRIM_AE)
+        // AE 1.6.629+ promoted BaseExtraList to virtual → 0x20
+        return 0x20;
+    #else // cross-runtime (CommonLibSSE-NG)
+        if (REL::Module::IsAE()) {
+            return REL::Module::get().version() >= SKSE::RUNTIME_SSE_1_6_629 ? 0x20 : 0x18;
+        }
+        return 0x18; // SE / VR
+    #endif
+    }
     inline void FreeExtraDataList(RE::ExtraDataList* a_list)
     {
         if (!a_list) return;
@@ -428,14 +442,13 @@ namespace ExtraDataUtil //  huge thanks to D7ry
     }
     [[nodiscard]] inline RE::ExtraDataList* CreateExtraDataList()
     {
-    //    auto* memoryManager = RE::MemoryManager::GetSingleton();
-    //    auto* newList = static_cast<RE::ExtraDataList*>(memoryManager->Allocate(sizeof(RE::ExtraDataList), 0, false));
-    //    if (newList) {
-    //        std::memset(newList, 0, sizeof(RE::ExtraDataList));
-    //        InitExtraDataList(newList);
-    //    }
-    //    return newList;
-        return new RE::ExtraDataList();
+        auto memoryManager = RE::MemoryManager::GetSingleton();
+        auto newList = static_cast<RE::ExtraDataList*>(memoryManager->Allocate(GetExtraDataListRuntimeSize(), 0, false));
+        if (newList) {
+            std::memset(newList, 0, GetExtraDataListRuntimeSize());
+            (void)InitExtraDataList(newList);
+        }
+        return newList;
     }
     inline static bool EnsureInventoryIdentity(RE::TESObjectREFR* a_container, RE::TESBoundObject* a_object, const std::uint16_t a_uniqueID)
     {
@@ -481,6 +494,54 @@ namespace ExtraDataUtil //  huge thanks to D7ry
         }
 
         if (entry->extraLists && !entry->extraLists->empty())
+            return false;
+
+        auto identityList = CreateExtraDataList();
+        if (!identityList || !SetRelicIdentity(identityList, a_object->formID, a_uniqueID)) {
+            FreeExtraDataList(identityList);
+            return false;
+        }
+        entry->AddExtraList(identityList);
+        return true;
+    }
+    inline static bool EnsureTransferInventoryIdentity(RE::TESObjectREFR* a_container, RE::TESBoundObject* a_object, const std::uint16_t a_uniqueID)
+    {
+        if (!a_container || !a_object || a_object->formID == 0x0 || a_uniqueID == 0u)
+            return false;
+
+        auto entry = GetInventoryEntry(a_container, a_object);
+        if (!entry || entry->countDelta != 1)
+            return false;
+
+        RE::ExtraDataList* exactList = nullptr;
+        RE::ExtraDataList* onlyList = nullptr;
+        std::uint32_t listCount = 0u;
+        std::uint32_t exactCount = 0u;
+
+        if (entry->extraLists) {
+            for (auto* xList : *entry->extraLists) {
+                if (!xList)
+                    continue;
+                onlyList = xList;
+                ++listCount;
+                if (GetUniqueIDFromExtraList(xList, std::nullopt) == a_uniqueID) {
+                    exactList = xList;
+                    ++exactCount;
+                }
+            }
+        }
+
+        if (exactCount > 1u)
+            return false;
+        if (exactCount == 1u) {
+            StripWornData(exactList);
+            return SetRelicIdentity(exactList, a_object->formID, a_uniqueID);
+        }
+        if (listCount == 1u) {
+            StripWornData(onlyList);
+            return SetRelicIdentity(onlyList, a_object->formID, a_uniqueID);
+        }
+        if (listCount != 0u)
             return false;
 
         auto identityList = CreateExtraDataList();
@@ -687,6 +748,15 @@ namespace ExtraDataUtil //  huge thanks to D7ry
             }
         }
         return nullptr;
+    }
+    inline static bool StampWornIdentity(RE::Actor* a_actor, RE::TESBoundObject* a_object, const std::uint16_t a_uniqueID)
+    {
+        if (!a_actor || !a_object || a_uniqueID == 0u) return false;
+        auto wornList = FindWornExtraList(a_actor, a_object, false);
+        if (!wornList) return false;
+        if (auto uniqueID = GetUniqueIDFromExtraList(wornList); uniqueID && *uniqueID == a_uniqueID)
+            return true;
+        return SetRelicIdentity(wornList, a_object->formID, a_uniqueID);
     }
     inline void TransferExtraDataList(RE::ExtraDataList* a_source, RE::ExtraDataList* a_destination)
     {
@@ -1636,6 +1706,16 @@ namespace ObjectUtil
                     a_object->GetCollisionObject()->flags.reset(RE::bhkCollisionObject::Flag::kActive);
             }
         }
+        inline static void RemoveCollisionObjects(RE::NiAVObject* a_object)
+        {
+            if (!a_object) return;
+            DisableCollision(a_object);
+            a_object->collisionObject.reset();
+            if (auto node = a_object->AsNode()) {
+                for (auto& child : node->GetChildren())
+                    RemoveCollisionObjects(child.get());
+            }
+        }
         inline static void RemoveCollisionObject(RE::NiAVObject* a_object)
         {
             if (a_object) {
@@ -1936,23 +2016,25 @@ namespace ObjectUtil
                 });
             }
         }
-        static void SendAnimationEvent(RE::Actor* a_this, const RE::BSFixedString a_tag, const RE::BSFixedString a_payload = "")
+        static RE::BSTEventSource<RE::BSAnimationGraphEvent>* GetAnimationEventSource(RE::Actor* a_this)
         {
-            if (a_this) {
-                RE::BSAnimationGraphManagerPtr graphManager;
-
-                a_this->GetAnimationGraphManager(graphManager);
-
-                if (graphManager) {
-                    bool bSinked = false;
-                    for (auto& animationGraph : graphManager->graphs) {
-                        if (auto eventSource = animationGraph->GetEventSource<RE::BSAnimationGraphEvent>(); eventSource) {
-                            RE::BSAnimationGraphEvent event = {a_tag, a_this, a_payload};
-                            eventSource->SendEvent(&event);
-                            break;
-                        }
-                    }
+            if (!a_this) return nullptr;
+            RE::BSAnimationGraphManagerPtr graphManager;
+            a_this->GetAnimationGraphManager(graphManager);
+            if (!graphManager) return nullptr;
+            for (auto& graph : graphManager->graphs) {
+                if (graph) {
+                    if (auto source = graph->GetEventSource<RE::BSAnimationGraphEvent>())
+                        return source;
                 }
+            }
+            return nullptr;
+        }
+        static void SendAnimationEvent(RE::Actor* a_this, const RE::BSFixedString& a_tag, const RE::BSFixedString& a_payload = "")
+        {
+            if (auto source = GetAnimationEventSource(a_this)) {
+                RE::BSAnimationGraphEvent event{a_tag, a_this, a_payload};
+                source->SendEvent(&event);
             }
         }
         static bool DoAction(RE::BGSAction* a_action, RE::Actor* a_actor = RE::PlayerCharacter::GetSingleton())
