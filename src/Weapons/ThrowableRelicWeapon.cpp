@@ -259,6 +259,19 @@ bool ThrowableRelicWeapon::HasActiveThrownWeapon() const noexcept
     }
     return false;
 }
+bool ThrowableRelicWeapon::IsOutsideInventory()
+{
+    if (HasActiveThrownWeapon() || ValidateCurrentReference())
+        return true;
+
+    const auto container = GetWeaponContainer();
+    if (!container || !weap)
+        return false;
+
+    const auto inventory = container->GetInventory([this](RE::TESBoundObject& a_object) { return &a_object == weap; });
+    const auto it = inventory.find(weap);
+    return it != inventory.end() && it->second.first > 0;
+}
 bool ThrowableRelicWeapon::HasStuckedThrownWeapon() const noexcept
 {
     return lastThrownWeapon && !lastThrownWeapon->isAuxiliary && lastThrownWeapon->projState == ThrownWeapon::ProjectileState::kStucked;

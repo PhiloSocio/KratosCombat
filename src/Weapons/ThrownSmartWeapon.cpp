@@ -448,6 +448,12 @@ bool ThrownSmartWeapon::HoldsWeapon(RE::TESObjectREFR* a_container) const
     const auto it = inventory.find(weap);
     return it != inventory.end() && it->second.first > 0;
 }
+bool ThrownSmartWeapon::IsIncomingTo(const BaseActor& a_actor) const noexcept
+{
+    if (!caller || caller->GetParent() != &a_actor)
+        return false;
+    return IsArriving() || delayedCallTaskID != 0u || catchPending.load(std::memory_order_acquire);
+}
 bool ThrownSmartWeapon::QueueCatch()
 {
     bool expected = false;

@@ -964,7 +964,7 @@ void ActorEquipManagerHook::EquipObject(
 //        a_object ? a_object->GetFormID() : 0
 //    );
 
-    RelicManager::GetSingleton()->OnEquip(a_actor, a_object);
+    RelicManager::GetSingleton()->OnEquip(a_actor, a_object, a_extraData);
 #endif
 
 }

@@ -719,7 +719,7 @@ public:
                 a_object->GetName(), relicID);
         }
     }
-    void OnEquip(RE::Actor* a_actor, RE::TESBoundObject* a_object)
+    void OnEquip(RE::Actor* a_actor, RE::TESBoundObject* a_object, RE::ExtraDataList* a_extraData)
     {
         if (!a_actor || !a_actor->IsHumanoid() || !Config::SpecialWeapon) return;
         if (!a_object || !a_object->IsWeapon()) return;
@@ -745,7 +745,7 @@ public:
         auto lWeapon = lObject ? lObject->As<RE::TESObjectWEAP>() : nullptr;
 
         if (rWeapon == a_object) {
-            const auto relicID = GetRelicIdentity(a_actor, rWeapon).value_or(0x0);
+            const auto relicID = GetRelicIdentity(a_actor, rWeapon, a_extraData).value_or(0x0);
             if (relicID == 0x0) {
 #ifdef NPC_AI_TESTS
                 if (!a_actor->IsPlayerRef()) return;
@@ -776,7 +776,7 @@ public:
                     thrownWeapon->ResetProjectile();
             }
         } else if (lWeapon == a_object) {
-            const auto relicID = GetRelicIdentity(a_actor, lWeapon).value_or(0x0);
+            const auto relicID = GetRelicIdentity(a_actor, lWeapon, a_extraData).value_or(0x0);
             if (relicID == 0x0) {
                 spdlog::warn("{} left-hand relic ID is not valid", lWeapon->GetFullName());
                 if (activeActor)

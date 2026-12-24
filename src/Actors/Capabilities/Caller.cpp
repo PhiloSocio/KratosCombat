@@ -13,11 +13,11 @@ void Caller::CallWeapon(SmartRelicWeapon* a_weaponToCall)
         if (a_weaponToCall && (success = a_weaponToCall->Call(this, false))) {
             spdlog::info("{} is calling {}", parent->GetActor()->GetName(), a_weaponToCall->weap->fullName);
             return;
-        } else if (auto weaponToCall = _weaponToCall ? _weaponToCall->As<SmartRelicWeapon>() : nullptr) {
+        } else if (auto weaponToCall = _weaponToCall ? _weaponToCall->As<SmartRelicWeapon>() : nullptr; weaponToCall && !IsStowedForNPC(weaponToCall)) {
             std::optional<float> delay = (weaponToCall && weaponToCall->GetType() == RelicType::kMjolnir) ? Config::MjolnirArrivingDelay : std::nullopt;
             if (auto wielder = weaponToCall->GetWielder()) {
                 if (auto wielderActor = wielder->GetActor(); wielderActor && wielderActor != parent->GetActor()) {
-                    auto container = weaponToCall ? weaponToCall->EnsureWeaponContainer(wielderActor) : nullptr;
+                    auto container = weaponToCall->EnsureWeaponContainer(wielderActor);
                     if (!container) {
                         spdlog::error("{} can't be forcefully called from {}: no weapon container", weaponToCall->weap->fullName, wielderActor->GetName());
                     } else if (success = weaponToCall->Call(this, false); success) {
@@ -54,6 +54,15 @@ void Caller::CallWeapon(SmartRelicWeapon* a_weaponToCall)
         }
     }
 }
+bool Caller::IsStowedForNPC(RelicWeapon* a_relic) const
+{
+    const auto actor = parent && parent->IsValid() ? parent->GetActor() : nullptr;
+    if (!actor || actor->IsPlayerRef() || !a_relic || a_relic->GetWielder())
+        return false;
+
+    const auto throwableRelic = a_relic->As<ThrowableRelicWeapon>();
+    return !throwableRelic || !throwableRelic->IsOutsideInventory();
+}
 RelicWeapon* Caller::FindCallableRelic() const noexcept
 {
     RelicWeapon* bestOption = nullptr;
@@ -63,7 +72,7 @@ RelicWeapon* Caller::FindCallableRelic() const noexcept
         std::vector<CallableOption> options;
         for (uint16_t i = 0u; i < knownRelics.size(); ++i) {
             auto relic = RelicManager::GetSingleton()->GetActiveRelic(knownRelics[i]);
-            if (!relic || !relic->HasAbility(RelicAbility::kCallable)) continue;
+            if (!relic || !relic->HasAbility(RelicAbility::kCallable) || IsStowedForNPC(relic)) continue;
             auto owner = relic->GetOwner();
             if (relic->GetWielder() && relic->currentReference) {
                 relic->currentReference = nullptr;
@@ -166,10 +175,18 @@ RelicWeapon* Caller::GetCallableRelic() noexcept
 {
     _weaponToCall = nullptr;
     if (!parent) return nullptr;
+    const auto requested = std::exchange(_requestedRelic, 0u);
+    if (requested != 0u && !parent->GetRightHandRelic()) {
+        if (auto relic = RelicManager::GetSingleton()->GetActiveRelic(requested);
+            relic && relic->HasAbility(RelicAbility::kCallable) && !relic->IsEquipped() && !IsStowedForNPC(relic))
+            _weaponToCall = relic;
+        return _weaponToCall;
+    }
     if (!parent->GetRightHandRelic()) {
         if (auto lastRelic = parent->GetLastRightHandRelic();
             lastRelic && !lastRelic->IsEquipped() &&
             lastRelic->GetCarrier() != parent &&
+            !IsStowedForNPC(lastRelic) &&
         //    lastRelic->GetOwner() &&
         //    lastRelic->GetOwner() == parent &&
             lastRelic->HasAbility(RelicAbility::kCallable))

@@ -24,6 +24,8 @@ public:
     [[nodiscard]] RelicWeapon* FindCallableRelic() const noexcept;
     [[nodiscard]] RelicWeapon* GetCallableRelic() noexcept;
     void CallWeapon(SmartRelicWeapon* a_weaponToCall = nullptr);
+    void RequestRelic(const std::uint64_t a_relicIdentity) noexcept { _requestedRelic = a_relicIdentity; }
+    void CancelCall() noexcept { _requestedRelic = 0u; _weaponToCall = nullptr; }
 
 protected:
     float alterationLevel = 0.f;
@@ -46,5 +48,8 @@ private:
     };
 
 
+    [[nodiscard]] bool IsStowedForNPC(RelicWeapon* a_relic) const;
+
     RelicWeapon* _weaponToCall = nullptr;
+    std::uint64_t _requestedRelic = 0u;
 };

@@ -69,6 +69,7 @@ public:
 
     [[nodiscard]] RelicAbility GetType() const override { return RelicAbility::kSmart; }
     [[nodiscard]] bool IsArriving() const noexcept { return currentState && currentState->GetType() == RelicWeaponState::Type::kArriving; }
+    [[nodiscard]] bool IsIncomingTo(const BaseActor& a_actor) const noexcept;
     [[nodiscard]] bool IsHoming() const noexcept { return currentState && currentState->GetType() == RelicWeaponState::Type::kHoming; }
     [[nodiscard]] Caller* GetCaller() const noexcept { return caller; }
     [[nodiscard]] RelicWeaponState* GetCurrentState() const noexcept { return currentState.get(); }

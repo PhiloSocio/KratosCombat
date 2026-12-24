@@ -1932,7 +1932,7 @@ namespace ObjectUtil
         }
     };
 
-    struct Actor
+    namespace Actor
     {
         static RE::CameraState GetCameraState()
         {
@@ -1956,6 +1956,12 @@ namespace ObjectUtil
                 }
             } return nullptr;
         }
+        static void PushActorAwayImpl(RE::AIProcess* a_AIprocess, RE::Actor* a_target, const RE::NiPoint3& a_direction, const float a_force) 
+        {
+            using func_t = decltype(&PushActorAwayImpl);
+            REL::Relocation<func_t> func{ RELOCATION_ID(38858, 39895) };
+            return func(a_AIprocess, a_target, a_direction, a_force);
+        }
         static void PushActorAway(RE::Actor* a_target, const float a_force, const RE::NiPoint3& a_direction)
         {
             if (a_target && !a_target->IsDead() && a_target->Is3DLoaded()) {
@@ -1964,12 +1970,6 @@ namespace ObjectUtil
                     return PushActorAwayImpl(process, a_target, a_direction, a_force);
                 }
             }
-        }
-        static void PushActorAwayImpl(RE::AIProcess* a_AIprocess, RE::Actor* a_target, const RE::NiPoint3& a_direction, const float a_force) 
-        {
-            using func_t = decltype(&PushActorAwayImpl);
-            REL::Relocation<func_t> func{ RELOCATION_ID(38858, 39895) };
-            return func(a_AIprocess, a_target, a_direction, a_force);
         }
         static void ProcessHit(RE::Actor* a_target, RE::HitData* a_hitData)
         {

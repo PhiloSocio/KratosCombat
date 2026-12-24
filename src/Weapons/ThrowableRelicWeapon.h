@@ -49,6 +49,7 @@ public:
     [[nodiscard]] ThrownWeapon* GetLastThrownWeapon() const noexcept { return lastThrownWeapon; }
     [[nodiscard]] bool HasActiveThrownWeapon() const noexcept;
     [[nodiscard]] bool HasStuckedThrownWeapon() const noexcept;
+    [[nodiscard]] bool IsOutsideInventory();
 
     bool Throw(Thrower* a_thrower, RotationType a_rotationType, std::optional<ProjectileRot> a_pRot = std::nullopt, std::optional<RE::NiPoint3> a_origin = std::nullopt, ThrowType a_throwType = ThrowType::kNormalThrow, float a_chargeDuration = 0.f);
     bool RegisterAuxiliaryProjectile(RE::Projectile* a_projectile, const RE::ProjectileHandle& a_handle);
