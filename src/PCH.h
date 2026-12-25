@@ -8,6 +8,7 @@
 
 //#include <glm.hpp>
 
+#include <unordered_set>
 #include <shared_mutex>
 
 using Lock = std::shared_mutex;
@@ -47,6 +48,5 @@ namespace std
 //#define OVERPOWERED
 //#define EXPERIMENTAL_PROJECTILE_HIT_EXPLOSION
 #define KRATOS_COMBAT_3
-#define NPC_AI_TESTS
 
 #define RELOCATION_OFFSET(SE, AE) REL::VariantOffset(SE, AE, 0).offset()

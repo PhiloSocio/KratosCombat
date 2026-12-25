@@ -26,7 +26,10 @@ bool ArrivingState::IsInCallingAnimation()
 }
 bool ArrivingState::IsTargetValid(RE::Actor* a_target) const
 {
-    const auto targetPos = a_target->GetPosition() + (a_target->GetBoundMax() + a_target->GetBoundMin()) * 0.75f;
+    if (!a_target)
+        return false;
+
+    const auto targetPos = GetTargetBonePosition(a_target);
     auto targetDir = targetPos - position;
     targetDir.Unitize();
 
@@ -41,7 +44,13 @@ void ArrivingState::RefreshTargets()
     if (!callerActor) return;
 
     targets = ObjectUtil::Actor::GetNearCombatTargetHandles<Targets>(callerActor, linearDistance, true);
-    SortTargets(position);
+    std::sort(targets.begin(), targets.end(), [this](const RE::ActorHandle& a_lhs, const RE::ActorHandle& a_rhs) {
+        const auto lhs = a_lhs.get().get();
+        const auto rhs = a_rhs.get().get();
+        if (!lhs) return false;
+        if (!rhs) return true;
+        return GetTargetBonePosition(lhs).GetDistance(position) < GetTargetBonePosition(rhs).GetDistance(position);
+    });
 }
 void ArrivingState::OnAttackEnd(RE::NiPoint3& a_vel)
 {
@@ -201,33 +210,31 @@ void ArrivingState::UpdateArrivingRoute(const float a_delta)
             palmDir * (linearDistanceFromLastCallPos * 0.33f + 20.f)
             + handForward * (linearDistanceFromLastCallPos * handSideOffsetMult + 10.f));
 
-    RE::NiPoint3& p0 = bezierControlPoints[0];
-    RE::NiPoint3& p1 = bezierControlPoints[1];
-    RE::NiPoint3& p2 = bezierControlPoints[2];
-    RE::NiPoint3& p3 = bezierControlPoints[3];
-
-    arrivingRoute = CalculateAndMeasureBezier(p0, p1, p2, p3, routeResolution);
-
-    float bestDist2 = FLT_MAX;
-    for (int i = 0; i < (int)arrivingRoute.samples.size() - 1; i++) {
-        const float d2 = (arrivingRoute.samples[i].point - position).SqrLength();
-        if (d2 < bestDist2) {
-            bestDist2 = d2;
-            arrivingRouteClosestIndex = i;
-        }
+    routeWaypoints.clear();
+    routeWaypoints.reserve(targets.size() + 2u);
+    routeWaypoints.emplace_back(bezierControlPoints[0]);
+    for (const auto& targetHandle : targets) {
+        const auto target = targetHandle.get().get();
+        if (!target || !IsTargetValid(target))
+            continue;
+        const auto targetPosition = GetTargetBonePosition(target);
+        if (targetPosition.GetDistance(routeWaypoints.back()) > 1.f && targetPosition.GetDistance(predictedHandPos) > 50.f)
+            routeWaypoints.emplace_back(targetPosition);
     }
+    routeWaypoints.emplace_back(predictedHandPos);
 
+    const auto segmentCount = routeWaypoints.size() - 1u;
+    const auto subdivisionsPerSegment = static_cast<uint16_t>(std::max<std::size_t>(routeResolution / segmentCount, 12u));
+    const auto startTangent = (bezierControlPoints[1] - bezierControlPoints[0]) * 3.f;
+    const auto endTangent = (bezierControlPoints[3] - bezierControlPoints[2]) * 3.f;
+    arrivingRoute = CalculateAndMeasureBezierSpline(routeWaypoints, subdivisionsPerSegment, startTangent, endTangent);
+
+    arrivingRouteClosestIndex = FindClosestBezierSampleIndex(arrivingRoute, position);
     closestSample = arrivingRoute.samples[arrivingRouteClosestIndex];
 
     const float lookAheadDistance = std::clamp(std::abs(speed) * 0.15f, 50.f, 200.f);
-    const float targetDistance    = closestSample.distanceFromStart + lookAheadDistance;
-
-    uint16_t targetIndex = arrivingRouteClosestIndex;
-    while (targetIndex + 1 < (int)arrivingRoute.samples.size()
-        && arrivingRoute.samples[targetIndex].distanceFromStart < targetDistance)
-    {
-        targetIndex++;
-    }
+    const float targetDistance = closestSample.distanceFromStart + lookAheadDistance;
+    const auto targetIndex = FindBezierSampleIndexAtDistance(arrivingRoute, arrivingRouteClosestIndex, targetDistance);
 
     bezierDir = arrivingRoute.samples[targetIndex].point - position;
     bezierDir.Unitize();
@@ -264,7 +271,7 @@ void ArrivingState::Exit()
     weapon.currentGravity.store(defaultGravity);
     weapon.gravityFrozen.store(false);
 }
-Status ArrivingState::MainProcess(float a_delta, RE::Actor* a_target, RE::NiPoint3& a_vel)
+Status ArrivingState::MainProcess(float a_delta, RE::Actor*, RE::NiPoint3& a_vel)
 {
     if (!callerActor) return Status::kCancelled;
 
@@ -372,8 +379,6 @@ Status ArrivingState::MainProcess(float a_delta, RE::Actor* a_target, RE::NiPoin
 
     UpdateRotation();
     UpdateArrivingDirection();
-
-    if (a_target) Attack(a_target, a_vel, a_delta);
 
     return Status::kRunning;
 }

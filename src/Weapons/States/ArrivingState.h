@@ -57,9 +57,10 @@ protected:
     RE::NiPoint3 smoothedDesiredVelocity;
     RE::NiPoint3 linearArrivingDir;
     MathUtil::Algebra::BezierCurve arrivingRoute;
+    std::vector<RE::NiPoint3> routeWaypoints;
     MathUtil::Algebra::BezierSample closestSample;
     RE::NiPoint3 bezierControlPoints[4];
-    uint16_t arrivingRouteClosestIndex = 0u;
+    std::size_t arrivingRouteClosestIndex = 0u;
     uint16_t routeResolution = 64u;
     bool  isNear = false;
     bool  isAlmostArrived = false;

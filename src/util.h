@@ -1341,7 +1341,7 @@ namespace MathUtil
         struct BezierCurve
         {
             std::vector<BezierSample> samples;
-            float arcLength;
+            float arcLength = 0.f;
             BezierCurve() = default;
             BezierCurve(std::vector<BezierSample>&& a_samples, const float a_arcLength) : samples(std::move(a_samples)), arcLength(a_arcLength) {};
         };
@@ -1427,6 +1427,79 @@ namespace MathUtil
             }
 
             return BezierCurve(std::move(samples), length);
+        }
+        [[nodiscard]] static BezierCurve CalculateAndMeasureBezierSpline(
+            const std::vector<RE::NiPoint3>& a_points,
+            const uint16_t a_subdivisionsPerSegment,
+            const RE::NiPoint3& a_startTangent,
+            const RE::NiPoint3& a_endTangent,
+            const float a_tension = 0.5f)
+        {
+            if (a_points.size() < 2u || a_subdivisionsPerSegment == 0u)
+                return {};
+
+            std::vector<RE::NiPoint3> tangents(a_points.size());
+            tangents.front() = a_startTangent;
+            tangents.back() = a_endTangent;
+            for (std::size_t i = 1u; i + 1u < a_points.size(); ++i) {
+                auto tangent = (a_points[i + 1u] - a_points[i - 1u]) * a_tension;
+                const float maxLength = 2.f * std::min(a_points[i].GetDistance(a_points[i - 1u]), a_points[i].GetDistance(a_points[i + 1u]));
+                const float tangentLength = tangent.Length();
+                if (tangentLength > maxLength && tangentLength > 0.f)
+                    tangent *= maxLength / tangentLength;
+                tangents[i] = tangent;
+            }
+
+            const auto segmentCount = a_points.size() - 1u;
+            std::vector<BezierSample> samples;
+            samples.reserve(segmentCount * a_subdivisionsPerSegment + 1u);
+            samples.emplace_back(a_points.front(), tangents.front(), 0.f, 0.f);
+
+            float length = 0.f;
+            RE::NiPoint3 previousPoint = a_points.front();
+            for (std::size_t segment = 0u; segment < segmentCount; ++segment) {
+                const auto& p0 = a_points[segment];
+                const auto& p3 = a_points[segment + 1u];
+                const auto p1 = p0 + tangents[segment] / 3.f;
+                const auto p2 = p3 - tangents[segment + 1u] / 3.f;
+                for (uint16_t step = 1u; step <= a_subdivisionsPerSegment; ++step) {
+                    const float t = static_cast<float>(step) / static_cast<float>(a_subdivisionsPerSegment);
+                    const auto currentPoint = BezierPoint(t, p0, p1, p2, p3);
+                    length += (currentPoint - previousPoint).Length();
+                    const auto derivative = BezierDerivative(t, p0, p1, p2, p3);
+                    const float globalT = (static_cast<float>(segment) + t) / static_cast<float>(segmentCount);
+                    samples.emplace_back(currentPoint, derivative, globalT, length);
+                    previousPoint = currentPoint;
+                }
+            }
+
+            return BezierCurve(std::move(samples), length);
+        }
+        [[nodiscard]] static std::size_t FindClosestBezierSampleIndex(const BezierCurve& a_curve, const RE::NiPoint3& a_position)
+        {
+            if (a_curve.samples.empty())
+                return 0u;
+
+            std::size_t closestIndex = 0u;
+            float bestDistanceSquared = FLT_MAX;
+            for (std::size_t i = 0u; i < a_curve.samples.size(); ++i) {
+                const float distanceSquared = (a_curve.samples[i].point - a_position).SqrLength();
+                if (distanceSquared < bestDistanceSquared) {
+                    bestDistanceSquared = distanceSquared;
+                    closestIndex = i;
+                }
+            }
+            return closestIndex;
+        }
+        [[nodiscard]] static std::size_t FindBezierSampleIndexAtDistance(const BezierCurve& a_curve, const std::size_t a_startIndex, const float a_distance)
+        {
+            if (a_curve.samples.empty())
+                return 0u;
+
+            auto index = std::min(a_startIndex, a_curve.samples.size() - 1u);
+            while (index + 1u < a_curve.samples.size() && a_curve.samples[index].distanceFromStart < a_distance)
+                ++index;
+            return index;
         }
 
         template <std::size_t n>
@@ -1934,6 +2007,43 @@ namespace ObjectUtil
 
     namespace Actor
     {
+        struct NearbyActor
+        {
+            RE::ActorHandle handle;
+            float distance = 0.f;
+        };
+
+        template <class Predicate>
+        [[nodiscard]] inline static std::vector<NearbyActor> GetNearbyActors(
+            const RE::NiPoint3& a_origin,
+            const float a_radius,
+            Predicate&& a_predicate)
+        {
+            std::vector<NearbyActor> result;
+            const auto processLists = RE::ProcessLists::GetSingleton();
+            if (!processLists || a_radius <= 0.f)
+                return result;
+
+            std::unordered_set<RE::FormID> visited;
+            processLists->ForAllActors([&](RE::Actor* a_actor) {
+                if (!a_actor || !visited.insert(a_actor->formID).second || !a_predicate(a_actor))
+                    return RE::BSContainer::ForEachResult::kContinue;
+
+                const float distance = a_origin.GetDistance(a_actor->GetPosition());
+                if (distance <= a_radius)
+                    result.push_back({ a_actor->GetHandle(), distance });
+                return RE::BSContainer::ForEachResult::kContinue;
+            });
+
+            std::sort(result.begin(), result.end(), [](const NearbyActor& a_lhs, const NearbyActor& a_rhs) {
+                return a_lhs.distance < a_rhs.distance;
+            });
+            return result;
+        }
+        [[nodiscard]] inline static std::vector<NearbyActor> GetNearbyActors(const RE::NiPoint3& a_origin, const float a_radius)
+        {
+            return GetNearbyActors(a_origin, a_radius, [](RE::Actor*) { return true; });
+        }
         static RE::CameraState GetCameraState()
         {
             if (const auto playerCamera = RE::PlayerCamera::GetSingleton(); playerCamera && playerCamera->currentState)

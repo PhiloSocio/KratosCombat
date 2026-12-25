@@ -18,6 +18,7 @@ namespace
     std::atomic_bool pendingSettingsWrite = false;
     std::atomic_bool pendingEquipmentChange = false;
     std::atomic_bool pendingRageChange = false;
+    std::atomic_bool pendingNPCAIChange = false;
     uint32_t* pendingKeyBinding = nullptr;
 
     void ApplyQueuedMenuSettings()
@@ -26,6 +27,7 @@ namespace
 
         const bool applyEquipment = pendingEquipmentChange.exchange(false, std::memory_order_acq_rel);
         const bool applyRage = pendingRageChange.exchange(false, std::memory_order_acq_rel);
+        const bool applyNPCAI = pendingNPCAIChange.exchange(false, std::memory_order_acq_rel);
         const bool saveSettings = pendingSettingsWrite.exchange(false, std::memory_order_acq_rel);
 
 #ifdef KRATOS_COMBAT_3
@@ -39,15 +41,21 @@ namespace
 #endif
         if (saveSettings)
             Config::CheckConfig(true);
+#ifdef KRATOS_COMBAT_3
+        if (applyNPCAI)
+            RelicManager::GetSingleton()->OnNPCConfigChanged();
+#endif
     }
 
-    void QueueMenuSettingsApply(const bool a_equipmentChanged, const bool a_rageChanged, const bool a_immediate = false)
+    void QueueMenuSettingsApply(const bool a_equipmentChanged, const bool a_rageChanged, const bool a_immediate = false, const bool a_npcAIChanged = false)
     {
         pendingSettingsWrite.store(true, std::memory_order_release);
         if (a_equipmentChanged)
             pendingEquipmentChange.store(true, std::memory_order_release);
         if (a_rageChanged)
             pendingRageChange.store(true, std::memory_order_release);
+        if (a_npcAIChanged)
+            pendingNPCAIChange.store(true, std::memory_order_release);
 
         auto& taskManager = AsyncUtil::TaskManager::GetSingleton();
         if (const auto previousTask = menuApplyTaskID.exchange(0, std::memory_order_acq_rel))
@@ -109,6 +117,7 @@ namespace
         bool changed = false;
         bool equipmentChanged = false;
         bool rageChanged = false;
+        bool npcAIChanged = false;
     };
 
     struct RowLabel
@@ -417,7 +426,7 @@ namespace
     void FinishPage(const MenuChanges& a_changes)
     {
         if (a_changes.changed)
-            QueueMenuSettingsApply(a_changes.equipmentChanged, a_changes.rageChanged);
+            QueueMenuSettingsApply(a_changes.equipmentChanged, a_changes.rageChanged, false, a_changes.npcAIChanged);
     }
 
     void __stdcall RenderCombat()
@@ -695,6 +704,152 @@ namespace
         }
     }
 
+    void __stdcall RenderNPC()
+    {
+#ifdef KRATOS_COMBAT_3
+        CompactMenu compact;
+        MenuChanges changes;
+        PageHeader(0xf0c0u, "NPC AI", "Register nearby NPCs and configure their combat behaviour");
+
+        if (Group(0xf0c0u, "Basic settings", "npc-ai-basic")) {
+            if (BeginRows("npc-ai-basic-rows")) {
+                if (CheckboxRow("npc-ai-enabled", "Enable NPC AI", Config::NPC_AI_Enabled,
+                    "Enables the throw and call behaviour for NPCs registered with both abilities.")) {
+                    changes.changed = true;
+                    changes.npcAIChanged = true;
+                }
+                if (CheckboxRow("npc-ai-mayhem", "Mayhem Mode", Config::NPCMayhemMode,
+                    "Temporarily registers combat targets around the player as Thrower and Caller. These registrations are not saved.")) {
+                    changes.changed = true;
+                    changes.npcAIChanged = true;
+                }
+                changes.changed |= FloatRow("npc-registration-radius", "NPC scan radius", Config::NPCRegistrationRadius, 5.f, 200.f, "%.0f m",
+                    "Scans loaded and active NPC actor references around the player. The list is sorted by distance.");
+                if (FloatRow("npc-aim-min-distance", "Minimum throw distance", Config::NPCMinAimDistance, 100.f, 1500.f, "%.0f units")) {
+                    Config::NPCMaxAimDistance = std::max(Config::NPCMaxAimDistance, Config::NPCMinAimDistance);
+                    Config::NPCMaxTargetDistance = std::max(Config::NPCMaxTargetDistance, Config::NPCMaxAimDistance);
+                    changes.changed = true;
+                }
+                if (FloatRow("npc-aim-max-distance", "Maximum throw distance", Config::NPCMaxAimDistance, Config::NPCMinAimDistance, 6000.f, "%.0f units")) {
+                    Config::NPCMaxTargetDistance = std::max(Config::NPCMaxTargetDistance, Config::NPCMaxAimDistance);
+                    changes.changed = true;
+                }
+                changes.changed |= FloatRow("npc-target-max-distance", "Maximum target distance", Config::NPCMaxTargetDistance, Config::NPCMaxAimDistance, 12000.f, "%.0f units");
+                EndRows();
+            }
+            if (Config::NPCMayhemMode)
+                Im::TextDisabled("Mayhem Mode temporarily overrides these distances with its 300-3000 aim window and 6000-unit target range.");
+        }
+
+        if (Group(0xf2bdU, "Nearby NPC registration", "npc-ai-registration")) {
+            Im::TextDisabled("Assign abilities to individual NPCs. Thrower includes its required aiming capability; NPC AI runs when both Thrower and Caller are assigned.");
+            Im::TextDisabled("Charger and Rager are registered as capabilities only. Their AI behaviours are not implemented here.");
+            const auto nearbyNPCs = RelicManager::GetSingleton()->GetNearbyNPCs(Config::NPCRegistrationRadius * 100.f);
+            Im::Text("NPCs found: %zu", nearbyNPCs.size());
+            Im::TextDisabled("Mayhem Mode uses temporary Thrower and Caller assignments. It does not overwrite the manual ability checkboxes.");
+            BeginFrame();
+            constexpr auto flags = ImGuiMCP::ImGuiTableFlags_SizingStretchProp |
+                                   ImGuiMCP::ImGuiTableFlags_NoSavedSettings |
+                                   ImGuiMCP::ImGuiTableFlags_RowBg |
+                                   ImGuiMCP::ImGuiTableFlags_BordersInnerV |
+                                   ImGuiMCP::ImGuiTableFlags_PadOuterX;
+            if (Im::BeginTable("npc-ai-registration-table", 6, flags)) {
+                Im::TableSetupColumn("NPC", ImGuiMCP::ImGuiTableColumnFlags_WidthStretch, 0.38f);
+                Im::TableSetupColumn("Distance", ImGuiMCP::ImGuiTableColumnFlags_WidthFixed, 74.f);
+                Im::TableSetupColumn("Thrower", ImGuiMCP::ImGuiTableColumnFlags_WidthFixed, 62.f);
+                Im::TableSetupColumn("Caller", ImGuiMCP::ImGuiTableColumnFlags_WidthFixed, 58.f);
+                Im::TableSetupColumn("Charger", ImGuiMCP::ImGuiTableColumnFlags_WidthFixed, 64.f);
+                Im::TableSetupColumn("Rager", ImGuiMCP::ImGuiTableColumnFlags_WidthFixed, 55.f);
+                Im::TableHeadersRow();
+                for (const auto& nearby : nearbyNPCs) {
+                    const auto actor = nearby.handle ? nearby.handle.get().get() : nullptr;
+                    if (!actor)
+                        continue;
+                    auto abilities = RelicManager::GetSingleton()->GetNPCAbilities(nearby.handle);
+                    Im::TableNextRow();
+                    Im::TableNextColumn();
+                    Im::TextUnformatted(actor->GetName());
+                    Im::TableNextColumn();
+                    Im::Text("%.1f m", nearby.distance / 100.f);
+                    const auto abilityRow = [&](const char* a_name, const std::uint32_t a_ability) {
+                        Im::TableNextColumn();
+                        Im::PushID(static_cast<int>(actor->formID));
+                        bool enabled = (abilities & a_ability) != 0u;
+                        if (Im::Checkbox(a_name, &enabled)) {
+                            abilities = enabled ? abilities | a_ability : abilities & ~a_ability;
+                            RelicManager::GetSingleton()->SetNPCAbilities(nearby.handle, abilities);
+                        }
+                        Im::PopID();
+                    };
+                    abilityRow("##thrower", Kratos::kThrowerAbility);
+                    abilityRow("##caller", Kratos::kCallerAbility);
+                    abilityRow("##charger", Kratos::kChargerAbility);
+                    abilityRow("##rager", Kratos::kRagerAbility);
+                }
+                Im::EndTable();
+            }
+            EndFrame();
+        }
+
+        if (Group(0xf013u, "Advanced settings", "npc-ai-advanced", false)) {
+            if (Config::NPCMayhemMode)
+                Im::TextDisabled("Mayhem Mode uses the former test profile for target distances and core think timings. Other advanced timings remain configurable.");
+            if (Group(0xf0e7u, "Think and targeting", "npc-ai-advanced-think", false)) {
+                if (BeginRows("npc-ai-advanced-think-rows")) {
+                    changes.changed |= FloatRow("npc-think-idle", "Idle think interval", Config::NPCThinkIntervalIdle, 0.05f, 2.f, "%.2f s");
+                    changes.changed |= FloatRow("npc-think-aiming", "Aiming think interval", Config::NPCThinkIntervalAiming, 0.02f, 1.f, "%.2f s");
+                    changes.changed |= FloatRow("npc-think-thrown", "Thrown think interval", Config::NPCThinkIntervalThrown, 0.02f, 1.f, "%.2f s");
+                    changes.changed |= FloatRow("npc-think-calling", "Calling think interval", Config::NPCThinkIntervalCalling, 0.02f, 1.f, "%.2f s");
+                    changes.changed |= FloatRow("npc-think-jitter", "Think interval jitter", Config::NPCThinkJitter, 0.f, 0.5f, "%.2f s");
+                    EndRows();
+                }
+            }
+            if (Group(0xf2f1u, "Throwing", "npc-ai-advanced-throwing", false)) {
+                if (BeginRows("npc-ai-advanced-throwing-rows")) {
+                    changes.changed |= FloatRow("npc-aim-min", "Aim duration minimum", Config::NPCAimDurationMin, 0.1f, 5.f, "%.2f s");
+                    changes.changed |= FloatRow("npc-aim-max", "Aim duration maximum", Config::NPCAimDurationMax, Config::NPCAimDurationMin, 8.f, "%.2f s");
+                    changes.changed |= FloatRow("npc-reaim-delay", "Re-aim delay", Config::NPCReaimDelay, 0.f, 5.f, "%.2f s");
+                    changes.changed |= FloatRow("npc-throw-timeout", "Throw state timeout", Config::NPCThrowTimeout, 0.5f, 15.f, "%.2f s");
+                    changes.changed |= FloatRow("npc-throw-hold", "Throw button hold duration", Config::NPCThrowHoldDuration, 0.05f, 1.f, "%.2f s");
+                    changes.changed |= FloatRow("npc-throw-retry", "Throw trigger retry delay", Config::NPCThrowRetryDelay, 0.05f, 3.f, "%.2f s");
+                    changes.changed |= FloatRow("npc-throw-fail", "Throw failure delay", Config::NPCThrowFailDelay, 0.1f, 10.f, "%.2f s");
+                    changes.changed |= FloatRow("npc-attack-wait", "Attack animation wait timeout", Config::NPCAttackWaitTimeout, 0.1f, 5.f, "%.2f s");
+                    changes.changed |= FloatRow("npc-power-chance", "Power throw chance", Config::NPCPowerThrowChance, 0.f, 1.f, "%.2f");
+                    EndRows();
+                }
+            }
+            if (Group(0xf0c1u, "Calling and recovery", "npc-ai-advanced-calling", false)) {
+                if (BeginRows("npc-ai-advanced-calling-rows")) {
+                    changes.changed |= FloatRow("npc-alternative-delay", "Alternative call delay", Config::NPCAlternativeDelay, 0.f, 5.f, "%.2f s");
+                    changes.changed |= FloatRow("npc-unequip-delay", "Unequip delay", Config::NPCUnequipDelay, 0.f, 2.f, "%.2f s");
+                    changes.changed |= FloatRow("npc-recall-hit", "Recall delay after hit", Config::NPCRecallDelayOnHit, 0.f, 5.f, "%.2f s");
+                    changes.changed |= FloatRow("npc-recall-miss", "Recall delay after miss", Config::NPCRecallDelayOnMiss, 0.f, 5.f, "%.2f s");
+                    changes.changed |= FloatRow("npc-call-response", "Call response timeout", Config::NPCCallResponseTimeout, 0.1f, 10.f, "%.2f s");
+                    changes.changed |= FloatRow("npc-arrival-timeout", "Arrival timeout", Config::NPCArrivalTimeout, 1.f, 30.f, "%.2f s");
+                    changes.changed |= FloatRow("npc-catch-grace", "Catch grace period", Config::NPCCatchGrace, 0.f, 5.f, "%.2f s");
+                    changes.changed |= FloatRow("npc-catch-settle", "Catch settle duration", Config::NPCCatchSettle, 0.f, 5.f, "%.2f s");
+                    int recallAttempts = static_cast<int>(Config::NPCMaxRecallAttempts);
+                    if (IntRow("npc-max-recall-attempts", "Maximum recall attempts", recallAttempts, 1, 10)) {
+                        Config::NPCMaxRecallAttempts = static_cast<std::uint32_t>(recallAttempts);
+                        changes.changed = true;
+                    }
+                    int unequipAttempts = static_cast<int>(Config::NPCMaxUnequipAttempts);
+                    if (IntRow("npc-max-unequip-attempts", "Maximum unequip attempts", unequipAttempts, 1, 10)) {
+                        Config::NPCMaxUnequipAttempts = static_cast<std::uint32_t>(unequipAttempts);
+                        changes.changed = true;
+                    }
+                    changes.changed |= FloatRow("npc-relic-block", "Relic block duration", Config::NPCRelicBlockDuration, 1.f, 120.f, "%.1f s");
+                    changes.changed |= FloatRow("npc-search-delay", "Search start delay", Config::NPCSearchDelay, 0.f, 5.f, "%.2f s");
+                    changes.changed |= FloatRow("npc-search-interval", "Search interval", Config::NPCSearchInterval, 0.5f, 30.f, "%.1f s");
+                    changes.changed |= FloatRow("npc-sweep-interval", "Equipped weapon sweep interval", Config::NPCSweepInterval, 1.f, 60.f, "%.1f s");
+                    EndRows();
+                }
+            }
+        }
+        FinishPage(changes);
+#endif
+    }
+
     void __stdcall RenderControls()
     {
         CompactMenu compact;
@@ -908,6 +1063,41 @@ void Config::ReadConfig(std::filesystem::path a_path)
     ReadIntSetting(ini, "Keybindings", "iLongDistanceKey", LongDistanceKey);
     ReadIntSetting(ini, "Keybindings", "iPowerAttackKey", PowerAttackKey);
 
+    ReadBoolSetting(ini, "NPC AI", "bEnabled", NPC_AI_Enabled);
+    ReadBoolSetting(ini, "NPC AI", "bMayhemMode", NPCMayhemMode);
+    ReadFloatSetting(ini, "NPC AI", "fRegistrationRadius", NPCRegistrationRadius);
+    ReadFloatSetting(ini, "NPC AI", "fMinAimDistance", NPCMinAimDistance);
+    ReadFloatSetting(ini, "NPC AI", "fMaxAimDistance", NPCMaxAimDistance);
+    ReadFloatSetting(ini, "NPC AI", "fMaxTargetDistance", NPCMaxTargetDistance);
+    ReadFloatSetting(ini, "NPC AI", "fThinkIntervalIdle", NPCThinkIntervalIdle);
+    ReadFloatSetting(ini, "NPC AI", "fThinkIntervalAiming", NPCThinkIntervalAiming);
+    ReadFloatSetting(ini, "NPC AI", "fThinkIntervalThrown", NPCThinkIntervalThrown);
+    ReadFloatSetting(ini, "NPC AI", "fThinkIntervalCalling", NPCThinkIntervalCalling);
+    ReadFloatSetting(ini, "NPC AI", "fThinkJitter", NPCThinkJitter);
+    ReadFloatSetting(ini, "NPC AI", "fAimDurationMin", NPCAimDurationMin);
+    ReadFloatSetting(ini, "NPC AI", "fAimDurationMax", NPCAimDurationMax);
+    ReadFloatSetting(ini, "NPC AI", "fReaimDelay", NPCReaimDelay);
+    ReadFloatSetting(ini, "NPC AI", "fThrowTimeout", NPCThrowTimeout);
+    ReadFloatSetting(ini, "NPC AI", "fThrowHoldDuration", NPCThrowHoldDuration);
+    ReadFloatSetting(ini, "NPC AI", "fThrowRetryDelay", NPCThrowRetryDelay);
+    ReadFloatSetting(ini, "NPC AI", "fThrowFailDelay", NPCThrowFailDelay);
+    ReadFloatSetting(ini, "NPC AI", "fAttackWaitTimeout", NPCAttackWaitTimeout);
+    ReadFloatSetting(ini, "NPC AI", "fPowerThrowChance", NPCPowerThrowChance);
+    ReadFloatSetting(ini, "NPC AI", "fAlternativeDelay", NPCAlternativeDelay);
+    ReadFloatSetting(ini, "NPC AI", "fUnequipDelay", NPCUnequipDelay);
+    ReadFloatSetting(ini, "NPC AI", "fRecallDelayOnHit", NPCRecallDelayOnHit);
+    ReadFloatSetting(ini, "NPC AI", "fRecallDelayOnMiss", NPCRecallDelayOnMiss);
+    ReadFloatSetting(ini, "NPC AI", "fCallResponseTimeout", NPCCallResponseTimeout);
+    ReadFloatSetting(ini, "NPC AI", "fArrivalTimeout", NPCArrivalTimeout);
+    ReadFloatSetting(ini, "NPC AI", "fCatchGrace", NPCCatchGrace);
+    ReadFloatSetting(ini, "NPC AI", "fCatchSettle", NPCCatchSettle);
+    ReadIntSetting(ini, "NPC AI", "uMaxRecallAttempts", NPCMaxRecallAttempts);
+    ReadIntSetting(ini, "NPC AI", "uMaxUnequipAttempts", NPCMaxUnequipAttempts);
+    ReadFloatSetting(ini, "NPC AI", "fRelicBlockDuration", NPCRelicBlockDuration);
+    ReadFloatSetting(ini, "NPC AI", "fSearchDelay", NPCSearchDelay);
+    ReadFloatSetting(ini, "NPC AI", "fSearchInterval", NPCSearchInterval);
+    ReadFloatSetting(ini, "NPC AI", "fSweepInterval", NPCSweepInterval);
+
     ReadBoolSetting(ini, "Misc", "bDebugModeOpen", DebugModeOpen);
 
     ReadIntSetting(ini, "Registration", "uRegisteredLeviathanID", registeredLeviathanID);
@@ -1026,6 +1216,41 @@ void Config::SaveConfig()
     WriteStringSetting(ini, "Registration", "sRegisteredTridentFileName", registeredTridentFileName);
     WriteStringSetting(ini, "Registration", "sRegisteredGuardianShieldFileName", registeredGuardianShieldFileName);
 
+    WriteBoolSetting(ini, "NPC AI", "bEnabled", NPC_AI_Enabled);
+    WriteBoolSetting(ini, "NPC AI", "bMayhemMode", NPCMayhemMode);
+    WriteFloatSetting(ini, "NPC AI", "fRegistrationRadius", NPCRegistrationRadius);
+    WriteFloatSetting(ini, "NPC AI", "fMinAimDistance", NPCMinAimDistance);
+    WriteFloatSetting(ini, "NPC AI", "fMaxAimDistance", NPCMaxAimDistance);
+    WriteFloatSetting(ini, "NPC AI", "fMaxTargetDistance", NPCMaxTargetDistance);
+    WriteFloatSetting(ini, "NPC AI", "fThinkIntervalIdle", NPCThinkIntervalIdle);
+    WriteFloatSetting(ini, "NPC AI", "fThinkIntervalAiming", NPCThinkIntervalAiming);
+    WriteFloatSetting(ini, "NPC AI", "fThinkIntervalThrown", NPCThinkIntervalThrown);
+    WriteFloatSetting(ini, "NPC AI", "fThinkIntervalCalling", NPCThinkIntervalCalling);
+    WriteFloatSetting(ini, "NPC AI", "fThinkJitter", NPCThinkJitter);
+    WriteFloatSetting(ini, "NPC AI", "fAimDurationMin", NPCAimDurationMin);
+    WriteFloatSetting(ini, "NPC AI", "fAimDurationMax", NPCAimDurationMax);
+    WriteFloatSetting(ini, "NPC AI", "fReaimDelay", NPCReaimDelay);
+    WriteFloatSetting(ini, "NPC AI", "fThrowTimeout", NPCThrowTimeout);
+    WriteFloatSetting(ini, "NPC AI", "fThrowHoldDuration", NPCThrowHoldDuration);
+    WriteFloatSetting(ini, "NPC AI", "fThrowRetryDelay", NPCThrowRetryDelay);
+    WriteFloatSetting(ini, "NPC AI", "fThrowFailDelay", NPCThrowFailDelay);
+    WriteFloatSetting(ini, "NPC AI", "fAttackWaitTimeout", NPCAttackWaitTimeout);
+    WriteFloatSetting(ini, "NPC AI", "fPowerThrowChance", NPCPowerThrowChance);
+    WriteFloatSetting(ini, "NPC AI", "fAlternativeDelay", NPCAlternativeDelay);
+    WriteFloatSetting(ini, "NPC AI", "fUnequipDelay", NPCUnequipDelay);
+    WriteFloatSetting(ini, "NPC AI", "fRecallDelayOnHit", NPCRecallDelayOnHit);
+    WriteFloatSetting(ini, "NPC AI", "fRecallDelayOnMiss", NPCRecallDelayOnMiss);
+    WriteFloatSetting(ini, "NPC AI", "fCallResponseTimeout", NPCCallResponseTimeout);
+    WriteFloatSetting(ini, "NPC AI", "fArrivalTimeout", NPCArrivalTimeout);
+    WriteFloatSetting(ini, "NPC AI", "fCatchGrace", NPCCatchGrace);
+    WriteFloatSetting(ini, "NPC AI", "fCatchSettle", NPCCatchSettle);
+    WriteIntSetting(ini, "NPC AI", "uMaxRecallAttempts", NPCMaxRecallAttempts);
+    WriteIntSetting(ini, "NPC AI", "uMaxUnequipAttempts", NPCMaxUnequipAttempts);
+    WriteFloatSetting(ini, "NPC AI", "fRelicBlockDuration", NPCRelicBlockDuration);
+    WriteFloatSetting(ini, "NPC AI", "fSearchDelay", NPCSearchDelay);
+    WriteFloatSetting(ini, "NPC AI", "fSearchInterval", NPCSearchInterval);
+    WriteFloatSetting(ini, "NPC AI", "fSweepInterval", NPCSweepInterval);
+
     auto temporaryPath = path;
     temporaryPath += L".tmp";
     if (ini.SaveFile(temporaryPath.string().c_str()) < 0) {
@@ -1080,6 +1305,38 @@ void Config::CheckConfig(const bool a_writeChanges)
     DraupnirSpearCount = std::clamp(DraupnirSpearCount, 1u, 9u) - 1u;
     ArrivalRoadCurveMagnitude = std::clamp(ArrivalRoadCurveMagnitude, 0.f, 90.f);
     RageType = std::min<uint8_t>(RageType, 3u);
+    NPCRegistrationRadius = std::clamp(NPCRegistrationRadius, 5.f, 200.f);
+    NPCMinAimDistance = std::clamp(NPCMinAimDistance, 100.f, 1500.f);
+    NPCMaxAimDistance = std::clamp(NPCMaxAimDistance, NPCMinAimDistance, 6000.f);
+    NPCMaxTargetDistance = std::clamp(NPCMaxTargetDistance, NPCMaxAimDistance, 12000.f);
+    NPCThinkIntervalIdle = std::clamp(NPCThinkIntervalIdle, 0.05f, 2.f);
+    NPCThinkIntervalAiming = std::clamp(NPCThinkIntervalAiming, 0.02f, 1.f);
+    NPCThinkIntervalThrown = std::clamp(NPCThinkIntervalThrown, 0.02f, 1.f);
+    NPCThinkIntervalCalling = std::clamp(NPCThinkIntervalCalling, 0.02f, 1.f);
+    NPCThinkJitter = std::clamp(NPCThinkJitter, 0.f, 0.5f);
+    NPCAimDurationMin = std::clamp(NPCAimDurationMin, 0.1f, 5.f);
+    NPCAimDurationMax = std::clamp(NPCAimDurationMax, NPCAimDurationMin, 8.f);
+    NPCReaimDelay = std::clamp(NPCReaimDelay, 0.f, 5.f);
+    NPCThrowTimeout = std::clamp(NPCThrowTimeout, 0.5f, 15.f);
+    NPCThrowHoldDuration = std::clamp(NPCThrowHoldDuration, 0.05f, 1.f);
+    NPCThrowRetryDelay = std::clamp(NPCThrowRetryDelay, 0.05f, 3.f);
+    NPCThrowFailDelay = std::clamp(NPCThrowFailDelay, 0.1f, 10.f);
+    NPCAttackWaitTimeout = std::clamp(NPCAttackWaitTimeout, 0.1f, 5.f);
+    NPCPowerThrowChance = std::clamp(NPCPowerThrowChance, 0.f, 1.f);
+    NPCAlternativeDelay = std::clamp(NPCAlternativeDelay, 0.f, 5.f);
+    NPCUnequipDelay = std::clamp(NPCUnequipDelay, 0.f, 2.f);
+    NPCRecallDelayOnHit = std::clamp(NPCRecallDelayOnHit, 0.f, 5.f);
+    NPCRecallDelayOnMiss = std::clamp(NPCRecallDelayOnMiss, 0.f, 5.f);
+    NPCCallResponseTimeout = std::clamp(NPCCallResponseTimeout, 0.1f, 10.f);
+    NPCArrivalTimeout = std::clamp(NPCArrivalTimeout, 1.f, 30.f);
+    NPCCatchGrace = std::clamp(NPCCatchGrace, 0.f, 5.f);
+    NPCCatchSettle = std::clamp(NPCCatchSettle, 0.f, 5.f);
+    NPCMaxRecallAttempts = std::clamp(NPCMaxRecallAttempts, 1u, 10u);
+    NPCMaxUnequipAttempts = std::clamp(NPCMaxUnequipAttempts, 1u, 10u);
+    NPCRelicBlockDuration = std::clamp(NPCRelicBlockDuration, 1.f, 120.f);
+    NPCSearchDelay = std::clamp(NPCSearchDelay, 0.f, 5.f);
+    NPCSearchInterval = std::clamp(NPCSearchInterval, 0.5f, 30.f);
+    NPCSweepInterval = std::clamp(NPCSweepInterval, 1.f, 60.f);
     TrailColorIndexLeviathan = std::min<uint32_t>(TrailColorIndexLeviathan, 6u);
     TrailColorIndexMjolnir = std::min<uint32_t>(TrailColorIndexMjolnir, 6u);
     TrailColorIndexDraupnir = std::min<uint32_t>(TrailColorIndexDraupnir, 6u);
@@ -1131,6 +1388,7 @@ void Config::RegisterMenu()
     SKSEMenuFramework::AddSectionItem("Weapon Calling", RenderCalling);
     SKSEMenuFramework::AddSectionItem("Relics", RenderRelics);
     SKSEMenuFramework::AddSectionItem("Spartan Rage", RenderRage);
+    SKSEMenuFramework::AddSectionItem("NPC AI", RenderNPC);
     SKSEMenuFramework::AddSectionItem("Weapon Trails", RenderTrails);
     SKSEMenuFramework::AddSectionItem("Controls", RenderControls);
     SKSEMenuFramework::AddSectionItem("System", RenderSystem);

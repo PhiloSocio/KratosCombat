@@ -166,6 +166,41 @@ public:
     static inline std::string BladesOfChaosModESP   = "KratosCombat-BladesOfChaos.esp";
     static inline std::string TridentModESP         = "KratosCombat-Trident.esp";
 
+    static inline bool NPC_AI_Enabled = true;
+    static inline bool NPCMayhemMode = false;
+    static inline float NPCRegistrationRadius = 30.f;
+    static inline float NPCMinAimDistance = 300.f;
+    static inline float NPCMaxAimDistance = 3000.f;
+    static inline float NPCMaxTargetDistance = 3000.f;
+    static inline float NPCThinkIntervalIdle = 0.30f;
+    static inline float NPCThinkIntervalAiming = 0.10f;
+    static inline float NPCThinkIntervalThrown = 0.10f;
+    static inline float NPCThinkIntervalCalling = 0.10f;
+    static inline float NPCThinkJitter = 0.10f;
+    static inline float NPCAimDurationMin = 0.75f;
+    static inline float NPCAimDurationMax = 1.25f;
+    static inline float NPCReaimDelay = 0.5f;
+    static inline float NPCThrowTimeout = 5.f;
+    static inline float NPCThrowHoldDuration = 0.35f;
+    static inline float NPCThrowRetryDelay = 0.5f;
+    static inline float NPCThrowFailDelay = 3.f;
+    static inline float NPCAttackWaitTimeout = 1.5f;
+    static inline float NPCPowerThrowChance = 0.3f;
+    static inline float NPCAlternativeDelay = 1.f;
+    static inline float NPCUnequipDelay = 0.3f;
+    static inline float NPCRecallDelayOnHit = 0.69f;
+    static inline float NPCRecallDelayOnMiss = 0.69f;
+    static inline float NPCCallResponseTimeout = 2.f;
+    static inline float NPCArrivalTimeout = 10.f;
+    static inline float NPCCatchGrace = 1.f;
+    static inline float NPCCatchSettle = 1.f;
+    static inline uint32_t NPCMaxRecallAttempts = 3u;
+    static inline uint32_t NPCMaxUnequipAttempts = 3u;
+    static inline float NPCRelicBlockDuration = 30.f;
+    static inline float NPCSearchDelay = 0.8f;
+    static inline float NPCSearchInterval = 5.f;
+    static inline float NPCSweepInterval = 12.f;
+
     static inline bool  DebugModeOpen       = true;
 
     static void RegisterMenu();

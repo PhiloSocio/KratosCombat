@@ -28,7 +28,7 @@ public:
     static constexpr std::uint32_t kRecordActors = 'ACTR';
 
     static constexpr std::uint32_t kRelicsVersion = 5;
-    static constexpr std::uint32_t kActorsVersion = 1;
+    static constexpr std::uint32_t kActorsVersion = 2;
 
     static constexpr std::uint32_t kMinRelicsVersion = 1;
     static constexpr std::uint32_t kMinActorsVersion = 1;
@@ -59,6 +59,7 @@ public:
         RE::FormID formID  = 0x0;
 
         std::uint32_t titles = 0u;
+        std::uint32_t abilities = 0u;
 
         float level = 0.f;
         float meleeSkill = 0.f;
@@ -289,6 +290,80 @@ public:
         return {GetRelicBaseFormID(a_relic), GetRelicUniqueID(a_relic)};
     }
 
+    struct NearbyNPC
+    {
+        RE::ActorHandle handle;
+        float distance = 0.f;
+    };
+
+    [[nodiscard]] std::vector<NearbyNPC> GetNearbyNPCs(const float a_radius)
+    {
+        std::vector<NearbyNPC> result;
+        const auto playerCharacter = RE::PlayerCharacter::GetSingleton();
+        const auto processLists = RE::ProcessLists::GetSingleton();
+        if (!playerCharacter || !processLists || a_radius <= 0.f)
+            return result;
+
+        const auto playerPosition = playerCharacter->GetPosition();
+        static std::vector<NearbyNPC> cachedNPCs;
+        static RE::NiPoint3 cachedPlayerPosition;
+        static float cachedRadius = -1.f;
+        static float lastScanTime = -1.f;
+        const auto now = AsyncUtil::GameTime::GetEngineTime();
+        if (cachedRadius == a_radius && lastScanTime >= 0.f && now >= lastScanTime && now - lastScanTime < 0.5f &&
+            playerPosition.GetDistance(cachedPlayerPosition) < 100.f)
+            return cachedNPCs;
+
+        const auto nearbyActors = ObjectUtil::Actor::GetNearbyActors(playerPosition, a_radius, [](RE::Actor* a_actor) {
+            return a_actor && !a_actor->IsPlayerRef() && !a_actor->IsDead() && a_actor->IsHumanoid();
+        });
+        result.reserve(nearbyActors.size());
+        for (const auto& nearbyActor : nearbyActors)
+            result.push_back({ nearbyActor.handle, nearbyActor.distance });
+        cachedNPCs = result;
+        cachedPlayerPosition = playerPosition;
+        cachedRadius = a_radius;
+        lastScanTime = now;
+        return result;
+    }
+
+    [[nodiscard]] std::uint32_t GetNPCAbilities(const RE::ActorHandle& a_handle)
+    {
+        const auto activeActor = GetActiveActor(a_handle);
+        const auto kratos = activeActor ? static_cast<Kratos*>(activeActor) : nullptr;
+        return kratos ? kratos->GetRegisteredAbilities() : 0u;
+    }
+
+    bool SetNPCAbilities(const RE::ActorHandle& a_handle, const std::uint32_t a_abilities)
+    {
+        const auto actor = a_handle ? a_handle.get().get() : nullptr;
+        if (!actor || actor->IsPlayerRef() || actor->IsDead() || !actor->IsHumanoid())
+            return false;
+
+        auto activeActor = a_abilities ? GetOrCreateActiveActor(a_handle) : GetActiveActor(a_handle);
+        auto kratos = activeActor ? static_cast<Kratos*>(activeActor) : nullptr;
+        if (!kratos)
+            return a_abilities == 0u;
+
+        kratos->SetRegisteredAbilities(a_abilities);
+        if (a_abilities & Kratos::kThrowerAbility)
+            RegisterActorWeapon(actor, RelicType::kLeviathanAxe);
+        return true;
+    }
+
+    void OnNPCConfigChanged()
+    {
+        if (Config::NPC_AI_Enabled && Config::NPCMayhemMode)
+            StartCombatTargetConversion();
+        else
+            StopCombatTargetConversion();
+
+        for (auto& [handle, activeActor] : activeActors) {
+            if (activeActor)
+                static_cast<Kratos*>(activeActor.get())->RefreshAIState();
+        }
+    }
+
     [[nodiscard]] RelicWeapon* GetActiveRelic(RelicIdentity a_identity)
     {
         ReadLocker lock(activeRelicsMapLock);
@@ -380,8 +455,7 @@ public:
             return;
         }
         switch (kActorsVersion) {
-        case 1: WriteActorsV1(a_intfc); break;
-        //  case 2: WriteActorsV2(a_intfc); break;
+        case 2: WriteActorsV2(a_intfc); break;
         default: break;
         }
 
@@ -730,9 +804,8 @@ public:
                 spdlog::warn("weird, {} player is not an active actor!", a_actor->GetName());
                 return;
             } else {
-#ifndef NPC_AI_TESTS
-                spdlog::debug("{} is not an active actor", a_actor->GetName());
-#endif
+                if (!Config::NPCMayhemMode)
+                    spdlog::debug("{} is not an active actor", a_actor->GetName());
                 activeActor = nullptr;
             }
         }
@@ -747,9 +820,8 @@ public:
         if (rWeapon == a_object) {
             const auto relicID = GetRelicIdentity(a_actor, rWeapon, a_extraData).value_or(0x0);
             if (relicID == 0x0) {
-#ifdef NPC_AI_TESTS
-                if (!a_actor->IsPlayerRef()) return;
-#endif
+                if (Config::NPCMayhemMode && !a_actor->IsPlayerRef())
+                    return;
                 spdlog::warn("{} relic ID is not valid", rWeapon->GetFullName());
                 return;
             }
@@ -839,9 +911,7 @@ public:
 
         BaseActor* activeActor = a_actor->IsPlayerRef() ? GetOrInitializePlayer() : GetActiveActor(a_actor->GetHandle());
         if (!activeActor) {
-#ifndef NPC_AI_TESTS
             spdlog::error("{} is not an active actor", a_actor->GetName());
-#endif
             return;
         }
 
@@ -1273,6 +1343,10 @@ public:
         NPCAIManager::GetSingleton().Update();
 
         if (auto it = activeActors.find(a_this->GetHandle()); it != activeActors.end() && it->second) {
+            const auto kratos = static_cast<Kratos*>(it->second.get());
+            const auto abilities = kratos->GetRegisteredAbilities() | kratos->GetMayhemAbilities();
+            if ((abilities & Kratos::kThrowerAbility) && it->second->GetKnownRelics().empty())
+                RegisterActorWeapon(a_this, RelicType::kLeviathanAxe);
             it->second->Update(a_delta);
         }
     }
@@ -1286,7 +1360,6 @@ public:
             it->second->LateUpdate();
     }
 
-#ifdef NPC_AI_TESTS
     static constexpr float kCombatConversionInterval = 3.f;
     static constexpr float kCombatConversionDuration = 1.0e9f;
 
@@ -1300,7 +1373,7 @@ public:
 
         auto activeActor = GetOrCreateActiveActor(a_actor->GetHandle());
         if (!activeActor) {
-            spdlog::warn("[NPCTEST] failed to create the active actor for {}", actorName);
+            spdlog::warn("[NPCAI] failed to create the active actor for {}", actorName);
             return nullptr;
         }
         if (!a_actor->Is3DLoaded())
@@ -1308,9 +1381,7 @@ public:
 
         const auto object = a_actor->GetEquippedObject(false);
         const auto weapon = object ? object->As<RE::TESObjectWEAP>() : nullptr;
-        if (!weapon || weapon->formID == 0x0)
-            return nullptr;
-        if (!weapon->IsMelee())
+        if (!weapon || weapon->formID == 0x0 || !weapon->IsMelee())
             return nullptr;
 
         if (const auto existing = activeActor->GetRightHandRelic())
@@ -1322,7 +1393,7 @@ public:
 
         auto relicPtr = RelicFactory::Create(a_type, weapon);
         if (!relicPtr) {
-            spdlog::warn("[NPCTEST] failed to create relic type {} for {} using {} ({:08X})", static_cast<std::uint8_t>(a_type), actorName, weapon->GetFullName(), weapon->formID);
+            spdlog::warn("[NPCAI] failed to create relic type {} for {} using {} ({:08X})", static_cast<std::uint8_t>(a_type), actorName, weapon->GetFullName(), weapon->formID);
             return nullptr;
         }
 
@@ -1339,7 +1410,7 @@ public:
             }
             identity = MakeRelicIdentity(weapon->formID, uniqueID);
             if (uniqueID == 0u || activeRelics.contains(identity)) {
-                spdlog::warn("[NPCTEST] no free unique ID for {} on {}", weapon->GetFullName(), actorName);
+                spdlog::warn("[NPCAI] no free unique ID for {} on {}", weapon->GetFullName(), actorName);
                 return nullptr;
             }
 
@@ -1351,54 +1422,74 @@ public:
         registered->SetOwner(activeActor);
         registered->OnEquip(activeActor);
         activeActor->OnEquip(registered);
-        spdlog::info("[NPCTEST] {} is registered as type {} relic for {} ({:x})", weapon->GetFullName(), static_cast<std::uint8_t>(a_type), actorName, identity);
+        spdlog::info("[NPCAI] {} is registered as type {} relic for {} ({:x})", weapon->GetFullName(), static_cast<std::uint8_t>(a_type), actorName, identity);
         return registered;
     }
+
     void ConvertPlayerCombatTargets()
     {
+        if (!Config::NPC_AI_Enabled || !Config::NPCMayhemMode)
+            return;
+
         const auto playerCharacter = RE::PlayerCharacter::GetSingleton();
-        if (!playerCharacter || !GetOrInitializePlayer())
-            return;
-        if (!playerCharacter->IsInCombat())
-            return;
+        std::unordered_set<RE::ActorHandle> currentTargets;
+        if (playerCharacter && GetOrInitializePlayer() && playerCharacter->IsInCombat() && playerCharacter->GetCombatGroup()) {
+            const auto targetHandles = ObjectUtil::Actor::GetNearCombatTargetHandles<std::vector<RE::ActorHandle>>(playerCharacter, FLT_MAX);
+            for (const auto& handle : targetHandles) {
+                const auto target = handle.get().get();
+                if (!target || target->IsPlayerRef() || target->IsDead() || !target->IsHumanoid())
+                    continue;
 
-        if (!playerCharacter->GetCombatGroup())
-            return;
-
-        const auto targetHandles = ObjectUtil::Actor::GetNearCombatTargetHandles<std::vector<RE::ActorHandle>>(playerCharacter, FLT_MAX);
-        for (const auto& handle : targetHandles) {
-            const auto target = handle.get().get();
-            if (!target)
-                continue;
-            if (target->IsPlayerRef() || target->IsDead() || !target->IsHumanoid())
-                continue;
-
-            RegisterActorWeapon(target, RelicType::kLeviathanAxe);
+                auto activeActor = GetOrCreateActiveActor(handle);
+                if (!activeActor)
+                    continue;
+                static_cast<Kratos*>(activeActor)->SetMayhemAbilities(Kratos::kNPCCombatAbilityMask);
+                currentTargets.insert(handle);
+                RegisterActorWeapon(target, RelicType::kLeviathanAxe);
+            }
         }
+
+        for (auto it = mayhemActors.begin(); it != mayhemActors.end();) {
+            if (currentTargets.contains(*it)) {
+                ++it;
+                continue;
+            }
+            if (auto activeActor = GetActiveActor(*it))
+                static_cast<Kratos*>(activeActor)->SetMayhemAbilities(0u);
+            it = mayhemActors.erase(it);
+        }
+        mayhemActors.insert(currentTargets.begin(), currentTargets.end());
     }
+
     void StartCombatTargetConversion()
     {
-        if (combatConversionTaskID != 0u)
+        if (!Config::NPC_AI_Enabled || !Config::NPCMayhemMode || combatConversionTaskID != 0u)
             return;
 
         combatConversionTaskID = NPCAIManager::GetSingleton().GetTaskManager().AddPeriodicTask(
             kCombatConversionDuration, kCombatConversionInterval, []() { RelicManager::GetSingleton()->ConvertPlayerCombatTargets(); });
-        if (combatConversionTaskID)
-            spdlog::info("[NPCTEST] combat target conversion started (task {}, interval {:.2f}s)", combatConversionTaskID, kCombatConversionInterval);
-        else
-            spdlog::error("[NPCTEST] failed to schedule combat target conversion");
+        if (combatConversionTaskID) {
+            ConvertPlayerCombatTargets();
+            spdlog::info("[NPCAI] Mayhem Mode registration started (task {}, interval {:.2f}s)", combatConversionTaskID, kCombatConversionInterval);
+        } else {
+            spdlog::error("[NPCAI] failed to schedule Mayhem Mode registration");
+        }
     }
+
     void StopCombatTargetConversion()
     {
         NPCAIManager::GetSingleton().GetTaskManager().CancelTask(combatConversionTaskID);
         combatConversionTaskID = 0u;
+        for (const auto& handle : mayhemActors) {
+            if (auto activeActor = GetActiveActor(handle))
+                static_cast<Kratos*>(activeActor)->SetMayhemAbilities(0u);
+        }
+        mayhemActors.clear();
     }
-#endif
 
 private:
-#ifdef NPC_AI_TESTS
     AsyncUtil::TaskManager::TaskID combatConversionTaskID = 0u;
-#endif
+    std::unordered_set<RE::ActorHandle> mayhemActors;
 
     Lock activeActorsMapLock;
     Lock activeRelicsMapLock;
@@ -1702,6 +1793,8 @@ private:
             baseActor->meleeSkill = saved.meleeSkill;
             baseActor->damageMult = saved.damageMult;
             baseActor->SetTitles(saved.titles);
+            if (!actor->IsPlayerRef())
+                static_cast<Kratos*>(baseActor)->SetRegisteredAbilities(saved.abilities);
         }
         return !unresolved;
     }
@@ -1734,9 +1827,7 @@ private:
             }
         }
 
-#ifdef NPC_AI_TESTS
         StopCombatTargetConversion();
-#endif
         activeRelics.clear();
         activeActors.clear();
 
@@ -1875,6 +1966,68 @@ private:
 
             if (!a_intfc->ReadRecordData(saved.formID) ||
                 !a_intfc->ReadRecordData(saved.titles) ||
+                !a_intfc->ReadRecordData(saved.level) ||
+                !a_intfc->ReadRecordData(saved.meleeSkill) ||
+                !a_intfc->ReadRecordData(saved.damageMult))
+            {
+                ClearSavedState();
+                return;
+            }
+
+            std::uint32_t knownCount = 0;
+            if (!a_intfc->ReadRecordData(knownCount) || knownCount > 65536) {
+                ClearSavedState();
+                return;
+            }
+            saved.knownRelicKeys.reserve(knownCount);
+
+            for (std::uint32_t j = 0; j < knownCount; j++) {
+                SavedRelicKey key;
+                if (!ReadRelicKey(a_intfc, key)) {
+                    ClearSavedState();
+                    return;
+                }
+                saved.knownRelicKeys.push_back(key);
+            }
+
+            auto readOptionalRelic = [&](SavedRelicKey& a_key) -> bool {
+                bool valid = false;
+                if (!a_intfc->ReadRecordData(valid)) return false;
+                if (!valid) { a_key = {}; return true; }
+                return ReadRelicKey(a_intfc, a_key);
+            };
+
+            if (!readOptionalRelic(saved.rightHandRelic) ||
+                !readOptionalRelic(saved.leftHandRelic) ||
+                !readOptionalRelic(saved.lastRightHandRelic) ||
+                !readOptionalRelic(saved.lastLeftHandRelic))
+            {
+                ClearSavedState();
+                return;
+            }
+
+            if (saved.formID != 0x0) {
+                savedActors.push_back(std::move(saved));
+            }
+        }
+    }
+
+    void ReadActorsV2(SKSE::SerializationInterface* a_intfc)
+    {
+        std::uint32_t count = 0;
+        if (!a_intfc->ReadRecordData(count) || count > 65536) {
+            ClearSavedState();
+            return;
+        }
+
+        savedActors.reserve(count);
+
+        for (std::uint32_t i = 0; i < count; i++) {
+            SavedActor saved;
+
+            if (!a_intfc->ReadRecordData(saved.formID) ||
+                !a_intfc->ReadRecordData(saved.titles) ||
+                !a_intfc->ReadRecordData(saved.abilities) ||
                 !a_intfc->ReadRecordData(saved.level) ||
                 !a_intfc->ReadRecordData(saved.meleeSkill) ||
                 !a_intfc->ReadRecordData(saved.damageMult))
@@ -2136,6 +2289,92 @@ private:
             }
     }
 
+    void WriteActorsV2(SKSE::SerializationInterface* a_intfc)
+    {
+        auto isValid = [](BaseActor* a) {
+            return a && a->IsValid();
+        };
+
+        BaseActor* playerActor = GetOrInitializePlayer();
+        const bool hasPlayer = isValid(playerActor);
+
+        std::uint32_t actorCount = playerActor ? 1u : 0u;
+        for (const auto& [handle, actor] : activeActors) {
+            if (isValid(actor.get())) actorCount++;
+        }
+
+        if (!a_intfc->WriteRecordData(actorCount)) return;
+
+        auto writeActor = [&](BaseActor* actor) -> bool {
+            if (!isValid(actor)) return false;
+
+            auto gameActor = actor->GetActor();
+            const RE::FormID formID = gameActor->formID;
+
+            if (!a_intfc->WriteRecordData(formID)) return false;
+
+            const auto titles = actor->GetTitles().underlying();
+            const auto abilities = static_cast<Kratos*>(actor)->GetRegisteredAbilities();
+            if (!a_intfc->WriteRecordData(titles) ||
+                !a_intfc->WriteRecordData(abilities) ||
+                !a_intfc->WriteRecordData(actor->level) ||
+                !a_intfc->WriteRecordData(actor->meleeSkill) ||
+                !a_intfc->WriteRecordData(actor->damageMult))
+            {
+                return false;
+            }
+
+            const auto& knownRelics = actor->GetKnownRelics();
+            std::vector<SavedRelicKey> knownRelicKeys;
+            knownRelicKeys.reserve(knownRelics.size());
+
+            for (const RelicIdentity identity : knownRelics) {
+                if (identity == 0) continue;
+                SavedRelicKey key;
+                key.baseFormID = static_cast<RE::FormID>(identity >> 16);
+                key.uniqueID   = static_cast<std::uint16_t>(identity & 0xFFFFu);
+                if (key.baseFormID == 0 || key.uniqueID == 0) continue;
+                knownRelicKeys.push_back(key);
+            }
+
+            const std::uint32_t knownCount =
+                static_cast<std::uint32_t>(knownRelicKeys.size());
+            if (!a_intfc->WriteRecordData(knownCount)) return false;
+
+            for (const auto& key : knownRelicKeys) {
+                if (!a_intfc->WriteRecordData(key.baseFormID) ||
+                    !a_intfc->WriteRecordData(key.uniqueID))
+                {
+                    return false;
+                }
+            }
+
+            auto writeRelicKey = [&](RelicWeapon* a_relic) -> bool {
+                const bool valid = a_relic != nullptr;
+                if (!a_intfc->WriteRecordData(valid)) return false;
+                if (!valid) return true;
+                const auto key = MakeSavedRelicKey(*a_relic);
+                return a_intfc->WriteRecordData(key.baseFormID) &&
+                       a_intfc->WriteRecordData(key.uniqueID);
+            };
+
+            if (!writeRelicKey(actor->GetRightHandRelic()) ||
+                !writeRelicKey(actor->GetLeftHandRelic()) ||
+                !writeRelicKey(actor->GetLastRightHandRelic()) ||
+                !writeRelicKey(actor->GetLastLeftHandRelic()))
+            {
+                return false;
+            }
+            return true;
+        };
+            if (hasPlayer && !writeActor(playerActor)) return;
+
+            for (const auto& [handle, actor] : activeActors) {
+                if (!isValid(actor.get())) continue;
+                if (!writeActor(actor.get())) return;
+            }
+    }
+
     void ReadRelicsRecord(SKSE::SerializationInterface* a_intfc, std::uint32_t a_version)
     {
         if (a_version < kMinRelicsVersion) {
@@ -2175,6 +2414,7 @@ private:
 
         switch (a_version) {
         case 1: ReadActorsV1(a_intfc); break;
+        case 2: ReadActorsV2(a_intfc); break;
 
         default:
             spdlog::warn("unknown actors version {}, skipping", a_version);
@@ -2193,9 +2433,8 @@ private:
 
             if (playerPtr && playerPtr->IsValid()) {
                 player = playerPtr.get();
-#ifdef NPC_AI_TESTS
-                StartCombatTargetConversion();
-#endif
+                if (Config::NPC_AI_Enabled && Config::NPCMayhemMode)
+                    StartCombatTargetConversion();
             } else {
                 playerPtr.reset();
             }
@@ -2206,7 +2445,7 @@ private:
     {
         auto [it, inserted] = activeActors.try_emplace(a_actorHandle, nullptr);
         if (inserted)
-            it->second = std::make_unique<Kratos>(a_actorHandle);
+            it->second = std::make_unique<Kratos>(a_actorHandle, 0u);
         if (!it->second || !it->second->IsValid()) {
             if (inserted) activeActors.erase(it);
             return nullptr;
@@ -2226,11 +2465,7 @@ private:
 
     RelicManager()
     {
-#ifdef NPC_AI_TESTS
-        spdlog::info("[NPCTEST] harness is compiled in");
-#else
-        spdlog::info("[NPCTEST] harness is NOT compiled in");
-#endif
+        spdlog::info("[NPCAI] registration system initialized");
         activeActors.reserve(64);
         activeRelics.reserve(256);
 
