@@ -113,6 +113,32 @@ public:
     static inline RE::TESGlobal* SpecialWeapon      = nullptr;
     static inline RE::TESGlobal* SpecialShield      = nullptr;
 
+    static inline std::unordered_map<std::uint64_t, std::uint8_t> WeaponAssignments;
+    static inline std::unordered_map<std::uint64_t, std::uint8_t> ShieldAssignments;
+
+    [[nodiscard]] static std::uint64_t MakeEquipmentKey(const RE::FormID a_actorFormID, const RE::FormID a_itemFormID) noexcept
+    {
+        return (static_cast<std::uint64_t>(a_actorFormID) << 32) | a_itemFormID;
+    }
+    [[nodiscard]] static std::optional<std::uint8_t> GetWeaponAssignment(const RE::FormID a_actorFormID, const RE::FormID a_itemFormID)
+    {
+        const auto it = WeaponAssignments.find(MakeEquipmentKey(a_actorFormID, a_itemFormID));
+        return it != WeaponAssignments.end() ? std::optional<std::uint8_t>{ it->second } : std::nullopt;
+    }
+    [[nodiscard]] static std::optional<std::uint8_t> GetShieldAssignment(const RE::FormID a_actorFormID, const RE::FormID a_itemFormID)
+    {
+        const auto it = ShieldAssignments.find(MakeEquipmentKey(a_actorFormID, a_itemFormID));
+        return it != ShieldAssignments.end() ? std::optional<std::uint8_t>{ it->second } : std::nullopt;
+    }
+    static void SetWeaponAssignment(const RE::FormID a_actorFormID, const RE::FormID a_itemFormID, const std::uint8_t a_type)
+    {
+        WeaponAssignments.insert_or_assign(MakeEquipmentKey(a_actorFormID, a_itemFormID), a_type);
+    }
+    static void SetShieldAssignment(const RE::FormID a_actorFormID, const RE::FormID a_itemFormID, const std::uint8_t a_type)
+    {
+        ShieldAssignments.insert_or_assign(MakeEquipmentKey(a_actorFormID, a_itemFormID), a_type);
+    }
+
     static inline RE::TESGlobal* RageLimit          = nullptr;
     static inline RE::TESGlobal* RageAmount         = nullptr;
     static inline RE::TESGlobal* RageBuffRate       = nullptr;
@@ -194,12 +220,12 @@ public:
     static inline float NPCArrivalTimeout = 10.f;
     static inline float NPCCatchGrace = 1.f;
     static inline float NPCCatchSettle = 1.f;
-    static inline uint32_t NPCMaxRecallAttempts = 3u;
+    static inline uint32_t NPCMaxRecallAttempts = 2u;
     static inline uint32_t NPCMaxUnequipAttempts = 3u;
     static inline float NPCRelicBlockDuration = 30.f;
     static inline float NPCSearchDelay = 0.8f;
     static inline float NPCSearchInterval = 5.f;
-    static inline float NPCSweepInterval = 12.f;
+    static inline float NPCSweepInterval = 15.f;
 
     static inline bool  DebugModeOpen       = true;
 

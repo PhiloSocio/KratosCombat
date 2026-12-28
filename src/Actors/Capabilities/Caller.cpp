@@ -1,5 +1,6 @@
 #include "Caller.h"
 #include "Weapons/SmartRelicWeapon.h"
+#include "Actors/BaseActor.h"
 #include "RelicManager.h"
 
 Caller::Caller()
@@ -19,7 +20,7 @@ void Caller::CallWeapon(SmartRelicWeapon* a_weaponToCall)
                 if (auto wielderActor = wielder->GetActor(); wielderActor && wielderActor != parent->GetActor()) {
                     auto container = weaponToCall->EnsureWeaponContainer(wielderActor);
                     if (!container) {
-                        spdlog::error("{} can't be forcefully called from {}: no weapon container", weaponToCall->weap->fullName, wielderActor->GetName());
+                        spdlog::info("{} can't be forcefully called from {}: no weapon container", weaponToCall->weap->fullName, wielderActor->GetName());
                     } else if (success = weaponToCall->Call(this, false); success) {
                         const auto weaponForm = weaponToCall->GetWeapon();
                         const auto relicUniqueID = static_cast<std::uint16_t>(weaponToCall->relicIdentity & 0xFFFFu);
@@ -37,7 +38,8 @@ void Caller::CallWeapon(SmartRelicWeapon* a_weaponToCall)
 
                         wielder->SetRightHandRelic(nullptr);
                         weaponToCall->SetWielder(nullptr);
-                        spdlog::info("weapon forcefully called from {}", wielderActor->GetName());
+                        FenixUtils::stagger(10.f, wielderActor, parent->GetActor());
+                        spdlog::info("{} forcefully called from {} by {}", weaponForm->GetFullName(), wielderActor->GetName(), parent->GetActor()->GetName());
                     } else {
                         spdlog::info("{} has failed to forcefully call {}", parent->GetActor()->GetName(), weaponToCall->weap->fullName);
                     }
@@ -61,18 +63,45 @@ bool Caller::IsStowedForNPC(RelicWeapon* a_relic) const
         return false;
 
     const auto throwableRelic = a_relic->As<ThrowableRelicWeapon>();
-    return !throwableRelic || !throwableRelic->IsOutsideInventory();
+    if (!throwableRelic)
+        return true;
+    const auto hasWeapon = [a_relic](BaseActor* a_actor) {
+        const auto actor = a_actor && a_actor->IsValid() ? a_actor->GetActor() : nullptr;
+        if (!actor || !a_relic->weap)
+            return false;
+        if (actor->GetEquippedObject(false) == a_relic->weap || actor->GetEquippedObject(true) == a_relic->weap)
+            return true;
+        const auto inventory = actor->GetInventory([a_relic](RE::TESBoundObject& a_object) { return &a_object == a_relic->weap; });
+        const auto it = inventory.find(a_relic->weap);
+        return it != inventory.end() && it->second.first > 0;
+    };
+    if (hasWeapon(a_relic->GetOwner()) || hasWeapon(a_relic->GetLastWielder()))
+        return false;
+    return !throwableRelic->IsOutsideInventory();
 }
 RelicWeapon* Caller::FindCallableRelic() const noexcept
 {
     RelicWeapon* bestOption = nullptr;
-    const auto parentAVO = parent->GetActor() ? parent->GetActor()->AsActorValueOwner() : nullptr;
+    const auto actor = parent && parent->IsValid() ? parent->GetActor() : nullptr;
+    if (!actor)
+        return nullptr;
+    const auto parentAVO = actor->AsActorValueOwner();
     const float alterationLevel = parentAVO ? parentAVO->GetActorValue(RE::ActorValue::kAlteration) : this->alterationLevel;
-    if (const auto& knownRelics = parent->GetKnownRelics(); !knownRelics.empty()) {
+    const auto manager = RelicManager::GetSingleton();
+    std::vector<std::pair<RelicWeapon*, std::uint16_t>> candidates;
+    const auto& knownRelics = parent->GetKnownRelics();
+    candidates.reserve(knownRelics.size());
+    for (std::uint16_t i = 0u; i < knownRelics.size(); ++i)
+        if (auto relic = manager->GetActiveRelic(knownRelics[i]))
+            candidates.emplace_back(relic, i);
+    for (auto relic : manager->GetNearbyCallableRelics(actor, Config::HProjectileTargetRange))
+        if (relic && std::none_of(candidates.begin(), candidates.end(), [relic](const auto& a_candidate) { return a_candidate.first == relic; }))
+            candidates.emplace_back(relic, 0u);
+
+    if (!candidates.empty()) {
         std::vector<CallableOption> options;
-        for (uint16_t i = 0u; i < knownRelics.size(); ++i) {
-            auto relic = RelicManager::GetSingleton()->GetActiveRelic(knownRelics[i]);
-            if (!relic || !relic->HasAbility(RelicAbility::kCallable) || IsStowedForNPC(relic)) continue;
+        for (const auto& [relic, recency] : candidates) {
+            if (!relic || !relic->HasAbility(RelicAbility::kCallable)) continue;
             auto owner = relic->GetOwner();
             if (relic->GetWielder() && relic->currentReference) {
                 relic->currentReference = nullptr;
@@ -83,51 +112,40 @@ RelicWeapon* Caller::FindCallableRelic() const noexcept
             const auto throwableRelic = relic->As<ThrowableRelicWeapon>();
             if (isDropped) {
                 if (wasOwnedByParent) {
-                    options.emplace_back(relic, CallableOption::State::kDropped, i);
+                    options.emplace_back(relic, CallableOption::State::kDropped, recency);
                     spdlog::debug("{} is a dropped callable relic of {} at reference {:08X}", relic->weap->GetFullName(), parent->GetActor()->GetName(), relic->currentReference->formID);
                 } else if (owner && alterationLevel > owner->meleeSkill * 3.f) {
-                    options.emplace_back(relic, CallableOption::State::kStealing, i);
+                    options.emplace_back(relic, CallableOption::State::kStealing, recency);
                 } else if (!owner) {
-                    options.emplace_back(relic, CallableOption::State::kAbandoned, i);
+                    options.emplace_back(relic, CallableOption::State::kAbandoned, recency);
                 }
                 continue;
             }
             if (throwableRelic && wasOwnedByParent && throwableRelic->HasStuckedThrownWeapon()) {
-                options.emplace_back(relic, CallableOption::State::kStucked, i);
+                options.emplace_back(relic, CallableOption::State::kStucked, recency);
                 spdlog::debug("{} is a stuck callable relic of {}", relic->weap->GetFullName(), parent->GetActor()->GetName());
                 continue;
             }
             if (owner && owner == parent) {
                 if (auto wielder = relic->GetWielder()) {
                     if (wielder == parent) {
-                        options.emplace_back(relic, CallableOption::State::kSheathed, i);
+                        options.emplace_back(relic, CallableOption::State::kSheathed, recency);
                         spdlog::error("WEIRD! Caller {} already equipping {}. This should never happen.", parent->GetActor()->GetName(), relic->weap->GetFullName());
                         continue;
                     } else if (alterationLevel > wielder->meleeSkill * 2.f) {
-                        options.emplace_back(relic, CallableOption::State::kStolen, i);
+                        options.emplace_back(relic, CallableOption::State::kStolen, recency);
                         continue;   //  break;
                     }
-                } else if (const auto thrownRelic = relic->As<ThrowableRelicWeapon>()) {
+                } else if (relic->As<ThrowableRelicWeapon>()) {
                     auto carrier = relic->GetCarrier();
-                    if (thrownRelic->HasActiveThrownWeapon()) {
-                        if (carrier && carrier != parent) {
-                            options.emplace_back(relic, CallableOption::State::kStolen, i);
-                        } else if (carrier == parent) {
-                            options.emplace_back(relic, CallableOption::State::kSheathed, i);
-                        } else {
-                            options.emplace_back(relic, CallableOption::State::kIdle, i);
-                        }
-                        continue;
-                    }
-
                     if (carrier && carrier != parent) {
-                        options.emplace_back(relic, CallableOption::State::kStolen, i);
+                        options.emplace_back(relic, CallableOption::State::kStolen, recency);
                         continue;
                     } else if (carrier == parent) {
-                        options.emplace_back(relic, CallableOption::State::kSheathed, i);
+                        options.emplace_back(relic, CallableOption::State::kSheathed, recency);
                         continue;
                     } else {
-                        options.emplace_back(relic, CallableOption::State::kIdle, i);
+                        options.emplace_back(relic, CallableOption::State::kIdle, recency);
                         continue;
                     }
                 } else {
@@ -135,22 +153,24 @@ RelicWeapon* Caller::FindCallableRelic() const noexcept
                 }
             } else if (auto wielder = relic->GetWielder()) {
                 if (wielder == parent) {
-                    options.emplace_back(relic, CallableOption::State::kSheathed, i);
+                    options.emplace_back(relic, CallableOption::State::kSheathed, recency);
                     spdlog::error("WEIRD! Caller {} already equipping {}. This should never happen.", parent->GetActor()->GetName(), relic->weap->GetFullName());
                     continue;
                 } else if (alterationLevel > wielder->meleeSkill * 3.f) {
-                    options.emplace_back(relic, CallableOption::State::kStealing, i);
+                    options.emplace_back(relic, CallableOption::State::kStealing, recency);
                     continue;   //  break;
                 }
-            } else if (const auto thrownRelic = relic->As<ThrowableRelicWeapon>()) {
-                if (!relic->GetCarrier() && thrownRelic->HasActiveThrownWeapon()) {
-                    options.emplace_back(relic, CallableOption::State::kAbandoned, i);
+            } else if (relic->As<ThrowableRelicWeapon>()) {
+                const auto carrier = relic->GetCarrier();
+                const auto holder = carrier ? carrier : owner;
+                if (!holder) {
+                    options.emplace_back(relic, CallableOption::State::kAbandoned, recency);
                     continue;   //  break;
-                } else if (relic->GetCarrier() != parent) {
-                    options.emplace_back(relic, CallableOption::State::kStealing, i);
+                } else if (holder != parent && alterationLevel > holder->meleeSkill * 3.f) {
+                    options.emplace_back(relic, CallableOption::State::kStealing, recency);
                     continue;
-                } else if (relic->GetCarrier()) {
-                    options.emplace_back(relic, CallableOption::State::kSheathed, i);
+                } else if (holder == parent) {
+                    options.emplace_back(relic, CallableOption::State::kSheathed, recency);
                     continue;
                 }
             } else {
@@ -159,7 +179,7 @@ RelicWeapon* Caller::FindCallableRelic() const noexcept
         }
 
         if (!options.empty()) {
-            std::stable_sort(options.begin(), options.end(), 
+            std::stable_sort(options.begin(), options.end(),
                 [&](const auto& a, const auto& b) {
                     if (a.state != b.state) return a.state > b.state;
                     return a.recency > b.recency;
@@ -177,8 +197,19 @@ RelicWeapon* Caller::GetCallableRelic() noexcept
     if (!parent) return nullptr;
     const auto requested = std::exchange(_requestedRelic, 0u);
     if (requested != 0u && !parent->GetRightHandRelic()) {
+        const auto actor = parent->GetActor();
+        const auto actorValueOwner = actor ? actor->AsActorValueOwner() : nullptr;
+        const float currentAlteration = actorValueOwner ? actorValueOwner->GetActorValue(RE::ActorValue::kAlteration) : alterationLevel;
+        const auto canCallRelic = [this, currentAlteration](RelicWeapon* a_relic) {
+            const auto wielder = a_relic->GetWielder();
+            auto holder = wielder;
+            const float skillMultiplier = a_relic->GetOwner() == parent && wielder ? 2.f : 3.f;
+            if (!holder && a_relic->GetOwner() != parent)
+                holder = a_relic->GetCarrier() ? a_relic->GetCarrier() : a_relic->GetOwner();
+            return !holder || holder == parent || currentAlteration > holder->meleeSkill * skillMultiplier;
+        };
         if (auto relic = RelicManager::GetSingleton()->GetActiveRelic(requested);
-            relic && relic->HasAbility(RelicAbility::kCallable) && !relic->IsEquipped() && !IsStowedForNPC(relic))
+            relic && relic->HasAbility(RelicAbility::kCallable) && relic->GetWielder() != parent && !IsStowedForNPC(relic) && canCallRelic(relic))
             _weaponToCall = relic;
         return _weaponToCall;
     }

@@ -4,6 +4,7 @@
 #include "events.h"
 
 #ifdef KRATOS_COMBAT_3
+    #include "Actors/Kratos.h"
     #include "RelicManager.h"
 #else
     #include "MainKratosCombat.h"
@@ -541,35 +542,177 @@ namespace
         FinishPage(changes);
     }
 
+    constexpr const char* kRelicTypes[]{ "None", "Leviathan Axe", "Blades of Chaos", "Draupnir Spear", "Blade of Olympus", "Mjolnir", "Trident" };
+    constexpr const char* kShieldTypes[]{ "None", "Guardian Shield", "Dauntless Shield", "Stone Wall Shield", "Shatter Star Shield", "Onslaught Shield" };
+
+    void RenderWeaponInventory(RE::Actor* a_actor, const char* a_tableID, MenuChanges& a_changes)
+    {
+        if (!a_actor)
+            return;
+
+        const auto inventory = a_actor->GetInventory([](RE::TESBoundObject& a_object) { return a_object.IsWeapon(); });
+        if (inventory.empty()) {
+            Im::TextDisabled("No weapons in this inventory.");
+            return;
+        }
+
+        constexpr auto flags = ImGuiMCP::ImGuiTableFlags_SizingStretchProp |
+                               ImGuiMCP::ImGuiTableFlags_NoSavedSettings |
+                               ImGuiMCP::ImGuiTableFlags_RowBg |
+                               ImGuiMCP::ImGuiTableFlags_BordersInnerV |
+                               ImGuiMCP::ImGuiTableFlags_PadOuterX;
+        if (Im::BeginTable(a_tableID, 2, flags)) {
+            Im::TableSetupColumn("Weapon", ImGuiMCP::ImGuiTableColumnFlags_WidthStretch, 0.58f);
+            Im::TableSetupColumn("Relic type", ImGuiMCP::ImGuiTableColumnFlags_WidthStretch, 0.42f);
+            Im::TableHeadersRow();
+            for (const auto& [object, entry] : inventory) {
+                const bool equipped = a_actor->GetEquippedObject(false) == object || a_actor->GetEquippedObject(true) == object;
+                if (!object || (entry.first <= 0 && !equipped))
+                    continue;
+                Im::TableNextRow();
+                Im::TableNextColumn();
+                Im::TextUnformatted(object->GetName());
+                Im::TableNextColumn();
+                Im::PushID(static_cast<int>(a_actor->formID));
+                Im::PushID(static_cast<int>(object->formID));
+                const auto assignment = Config::GetWeaponAssignment(a_actor->formID, object->formID);
+                auto selected = assignment ? static_cast<int>(*assignment) : static_cast<int>(RelicType::kNone);
+                if (!assignment) {
+                    const auto currentType = RelicManager::GetSingleton()->GetRelicType(a_actor, object);
+                    selected = static_cast<int>(currentType);
+                    if (a_actor->IsPlayerRef() && a_actor->GetEquippedObject(false) == object && Config::SpecialWeapon)
+                        selected = static_cast<int>(currentType);
+                }
+                selected = std::clamp(selected, 0, static_cast<int>(std::size(kRelicTypes)) - 1);
+                if (Im::Combo("##relic-type", &selected, kRelicTypes, static_cast<int>(std::size(kRelicTypes)))) {
+                    Config::SetWeaponAssignment(a_actor->formID, object->formID, static_cast<std::uint8_t>(selected));
+                    if (a_actor->IsPlayerRef() && a_actor->GetEquippedObject(false) == object && Config::SpecialWeapon)
+                        Config::SpecialWeapon->value = static_cast<float>(selected);
+                    a_changes.changed = true;
+                    a_changes.equipmentChanged = true;
+                }
+                Im::PopID();
+                Im::PopID();
+            }
+            Im::EndTable();
+        }
+    }
+
+    void RenderShieldInventory(RE::Actor* a_actor, const char* a_tableID, MenuChanges& a_changes)
+    {
+        if (!a_actor)
+            return;
+
+        const auto inventory = a_actor->GetInventory();
+        const auto equippedObject = a_actor->GetEquippedObject(true);
+        auto equippedShield = equippedObject ? equippedObject->As<RE::TESObjectARMO>() : nullptr;
+        const auto isShield = [](const RE::TESObjectARMO* a_armor) {
+            return a_armor && (a_armor->IsShield() || (a_armor->GetFormFlags() & RE::TESObjectARMO::RecordFlags::kShield) != 0u);
+        };
+        if (!isShield(equippedShield))
+            equippedShield = a_actor->GetWornArmor(RE::BGSBipedObjectForm::BipedObjectSlot::kShield);
+        std::vector<RE::TESObjectARMO*> shields;
+        for (const auto& [object, entry] : inventory) {
+            const auto armor = object ? object->As<RE::TESObjectARMO>() : nullptr;
+            if (isShield(armor) && (entry.first > 0 || armor == equippedShield))
+                shields.push_back(armor);
+        }
+        if (isShield(equippedShield) && std::find(shields.begin(), shields.end(), equippedShield) == shields.end())
+            shields.push_back(equippedShield);
+        if (shields.empty()) {
+            Im::TextDisabled("No shields in this inventory.");
+            return;
+        }
+
+        constexpr auto flags = ImGuiMCP::ImGuiTableFlags_SizingStretchProp |
+                               ImGuiMCP::ImGuiTableFlags_NoSavedSettings |
+                               ImGuiMCP::ImGuiTableFlags_RowBg |
+                               ImGuiMCP::ImGuiTableFlags_BordersInnerV |
+                               ImGuiMCP::ImGuiTableFlags_PadOuterX;
+        if (Im::BeginTable(a_tableID, 2, flags)) {
+            Im::TableSetupColumn("Shield", ImGuiMCP::ImGuiTableColumnFlags_WidthStretch, 0.58f);
+            Im::TableSetupColumn("Shield type", ImGuiMCP::ImGuiTableColumnFlags_WidthStretch, 0.42f);
+            Im::TableHeadersRow();
+            for (const auto armor : shields) {
+                Im::TableNextRow();
+                Im::TableNextColumn();
+                Im::TextUnformatted(armor->GetName());
+                Im::TableNextColumn();
+                Im::PushID(static_cast<int>(a_actor->formID));
+                Im::PushID(static_cast<int>(armor->formID));
+                const auto assignment = Config::GetShieldAssignment(a_actor->formID, armor->formID);
+                auto selected = assignment ? static_cast<int>(*assignment) : static_cast<int>(ShieldType::kNone);
+                selected = std::clamp(selected, 0, static_cast<int>(std::size(kShieldTypes)) - 1);
+                if (Im::Combo("##shield-type", &selected, kShieldTypes, static_cast<int>(std::size(kShieldTypes)))) {
+                    Config::SetShieldAssignment(a_actor->formID, armor->formID, static_cast<std::uint8_t>(selected));
+                    if (a_actor->GetEquippedObject(true) == armor && Config::SpecialShield)
+                        Config::SpecialShield->value = static_cast<float>(selected);
+                    a_changes.changed = true;
+                    a_changes.equipmentChanged = true;
+                }
+                Im::PopID();
+                Im::PopID();
+            }
+            Im::EndTable();
+        }
+    }
+
+    void RenderRelicsInventory(RE::Actor* a_actor, const bool a_shields, const char* a_tableID, MenuChanges& a_changes)
+    {
+        if (a_shields)
+            RenderShieldInventory(a_actor, a_tableID, a_changes);
+        else
+            RenderWeaponInventory(a_actor, a_tableID, a_changes);
+    }
+
     void __stdcall RenderRelics()
     {
         CompactMenu compact;
         MenuChanges changes;
         PageHeader(0xf0d0u, "RELICS", "Equipment registration and relic-specific options");
 
-        if (Group(0xf0c0u, "Equipment registration", "relic-registration")) {
-            if (BeginRows("relic-registration-rows")) {
-                static constexpr const char* relicTypes[]{ "None", "Leviathan Axe", "Blades of Chaos", "Draupnir Spear", "Blade of Olympus", "Mjolnir", "Trident" };
-                if (Config::SpecialWeapon) {
-                    int specialWeapon = std::clamp(static_cast<int>(Config::SpecialWeapon->value), 0, static_cast<int>(std::size(relicTypes)) - 1);
-                    if (ComboRow("special-weapon", "Special weapon", specialWeapon, relicTypes, static_cast<int>(std::size(relicTypes)))) {
-                        Config::SpecialWeapon->value = static_cast<float>(specialWeapon);
-                        changes.changed = true;
-                        changes.equipmentChanged = true;
-                    }
-                }
-                static constexpr const char* shieldTypes[]{ "None", "Guardian Shield", "Dauntless Shield", "Stone Wall Shield", "Shatter Star Shield", "Onslaught Shield" };
-                if (Config::SpecialShield) {
-                    int specialShield = std::clamp(static_cast<int>(Config::SpecialShield->value), 0, static_cast<int>(std::size(shieldTypes)) - 1);
-                    if (ComboRow("special-shield", "Special shield", specialShield, shieldTypes, static_cast<int>(std::size(shieldTypes)))) {
-                        Config::SpecialShield->value = static_cast<float>(specialShield);
-                        changes.changed = true;
-                        changes.equipmentChanged = true;
-                    }
-                }
-                EndRows();
-            }
+        if (auto player = RE::PlayerCharacter::GetSingleton(); player) {
+            if (Group(0xf0c0u, "Player weapons", "relic-player-weapons"))
+                RenderWeaponInventory(player, "player-weapon-inventory", changes);
+            if (Group(0xf0c1u, "Player shields", "relic-player-shields"))
+                RenderShieldInventory(player, "player-shield-inventory", changes);
         }
+#ifdef KRATOS_COMBAT_3
+        const auto nearbyNPCs = RelicManager::GetSingleton()->GetNearbyNPCs(Config::NPCRegistrationRadius * 100.f);
+        if (Group(0xf007u, "Registered NPC equipment", "npc-ai-equipment", false)) {
+            Im::Indent(12.f);
+            std::size_t registeredCount = 0u;
+            for (const auto& nearby : nearbyNPCs) {
+                const auto actor = nearby.handle ? nearby.handle.get().get() : nullptr;
+                if (!actor || RelicManager::GetSingleton()->GetNPCAbilities(nearby.handle) == 0u)
+                    continue;
+                ++registeredCount;
+                const auto actorID = std::format("npc-equipment-{:08X}", static_cast<RE::FormID>(actor->formID));
+                if (Group(0xf0c0u, actor->GetName(), actorID.c_str(), false)) {
+                    Im::Indent(12.f);
+                    const auto weaponTableID = std::format("npc-weapons-{:08X}", static_cast<RE::FormID>(actor->formID));
+                    const auto shieldTableID = std::format("npc-shields-{:08X}", static_cast<RE::FormID>(actor->formID));
+                    if (Group(0xf0d0u, "Weapons", (actorID + "-weapons").c_str(), false)) {
+                        Im::Indent(12.f);
+                        RenderWeaponInventory(actor, weaponTableID.c_str(), changes);
+                        Im::Unindent(12.f);
+                    }
+                    if (Group(0xf0c1u, "Shields", (actorID + "-shields").c_str(), false)) {
+                        Im::Indent(12.f);
+                        RenderShieldInventory(actor, shieldTableID.c_str(), changes);
+                        Im::Unindent(12.f);
+                    }
+                    Im::Unindent(12.f);
+                }
+            }
+            if (registeredCount == 0u)
+                Im::TextDisabled("No registered NPCs are currently nearby.");
+            Im::Unindent(12.f);
+        }
+
+#endif
+        Im::TextDisabled("Blades of Chaos is a paired relic. Assign it to the right-hand weapon; the left-hand weapon is registered automatically.");
+        Im::TextDisabled("Shield types are saved per actor and item. Runtime shield mechanics are not part of the current v3 shield implementation.");
 
         if (Group(0xf06du, "Blades of Chaos", "relic-blades")) {
             if (BeginRows("relic-blades-rows")) {
@@ -704,49 +847,27 @@ namespace
         }
     }
 
-    void __stdcall RenderNPC()
+    void __stdcall RenderRegistrationNPC()
     {
 #ifdef KRATOS_COMBAT_3
         CompactMenu compact;
         MenuChanges changes;
-        PageHeader(0xf0c0u, "NPC AI", "Register nearby NPCs and configure their combat behaviour");
+        PageHeader(0xf2bdu, "NPC REGISTRATION", "Assign capabilities to nearby NPCs");
 
-        if (Group(0xf0c0u, "Basic settings", "npc-ai-basic")) {
-            if (BeginRows("npc-ai-basic-rows")) {
-                if (CheckboxRow("npc-ai-enabled", "Enable NPC AI", Config::NPC_AI_Enabled,
-                    "Enables the throw and call behaviour for NPCs registered with both abilities.")) {
-                    changes.changed = true;
-                    changes.npcAIChanged = true;
-                }
-                if (CheckboxRow("npc-ai-mayhem", "Mayhem Mode", Config::NPCMayhemMode,
-                    "Temporarily registers combat targets around the player as Thrower and Caller. These registrations are not saved.")) {
-                    changes.changed = true;
-                    changes.npcAIChanged = true;
-                }
-                changes.changed |= FloatRow("npc-registration-radius", "NPC scan radius", Config::NPCRegistrationRadius, 5.f, 200.f, "%.0f m",
+        if (Group(0xf0c0u, "NPC scan radius", "npc-registration-radius")) {
+            if (BeginRows("npc-registration-radius-rows")) {
+                changes.changed |= FloatRow("npc-registration-radius-value", "Scan radius", Config::NPCRegistrationRadius, 5.f, 200.f, "%.0f m",
                     "Scans loaded and active NPC actor references around the player. The list is sorted by distance.");
-                if (FloatRow("npc-aim-min-distance", "Minimum throw distance", Config::NPCMinAimDistance, 100.f, 1500.f, "%.0f units")) {
-                    Config::NPCMaxAimDistance = std::max(Config::NPCMaxAimDistance, Config::NPCMinAimDistance);
-                    Config::NPCMaxTargetDistance = std::max(Config::NPCMaxTargetDistance, Config::NPCMaxAimDistance);
-                    changes.changed = true;
-                }
-                if (FloatRow("npc-aim-max-distance", "Maximum throw distance", Config::NPCMaxAimDistance, Config::NPCMinAimDistance, 6000.f, "%.0f units")) {
-                    Config::NPCMaxTargetDistance = std::max(Config::NPCMaxTargetDistance, Config::NPCMaxAimDistance);
-                    changes.changed = true;
-                }
-                changes.changed |= FloatRow("npc-target-max-distance", "Maximum target distance", Config::NPCMaxTargetDistance, Config::NPCMaxAimDistance, 12000.f, "%.0f units");
                 EndRows();
             }
-            if (Config::NPCMayhemMode)
-                Im::TextDisabled("Mayhem Mode temporarily overrides these distances with its 300-3000 aim window and 6000-unit target range.");
         }
 
+        const auto nearbyNPCs = RelicManager::GetSingleton()->GetNearbyNPCs(Config::NPCRegistrationRadius * 100.f);
         if (Group(0xf2bdU, "Nearby NPC registration", "npc-ai-registration")) {
             Im::TextDisabled("Assign abilities to individual NPCs. Thrower includes its required aiming capability; NPC AI runs when both Thrower and Caller are assigned.");
-            Im::TextDisabled("Charger and Rager are registered as capabilities only. Their AI behaviours are not implemented here.");
-            const auto nearbyNPCs = RelicManager::GetSingleton()->GetNearbyNPCs(Config::NPCRegistrationRadius * 100.f);
+            Im::TextDisabled("Charger can charge supported relics. Rager provides the rage capability; NPC AI behaviour requires its relevant combat abilities.");
             Im::Text("NPCs found: %zu", nearbyNPCs.size());
-            Im::TextDisabled("Mayhem Mode uses temporary Thrower and Caller assignments. It does not overwrite the manual ability checkboxes.");
+            Im::TextDisabled("Mayhem Mode temporarily grants the full selectable ability set. It does not overwrite manual ability checkboxes.");
             BeginFrame();
             constexpr auto flags = ImGuiMCP::ImGuiTableFlags_SizingStretchProp |
                                    ImGuiMCP::ImGuiTableFlags_NoSavedSettings |
@@ -791,6 +912,45 @@ namespace
             EndFrame();
         }
 
+        FinishPage(changes);
+#endif
+    }
+
+    void __stdcall RenderNPCAI()
+    {
+#ifdef KRATOS_COMBAT_3
+        CompactMenu compact;
+        MenuChanges changes;
+        PageHeader(0xf0c0u, "NPC AI", "Configure NPC combat behaviour");
+
+        if (Group(0xf0c0u, "Basic settings", "npc-ai-basic")) {
+            if (BeginRows("npc-ai-basic-rows")) {
+                if (CheckboxRow("npc-ai-enabled", "Enable NPC AI", Config::NPC_AI_Enabled,
+                    "Enables the throw and call behaviour for NPCs registered with both abilities. Charger behaviour can run independently when assigned.")) {
+                    changes.changed = true;
+                    changes.npcAIChanged = true;
+                }
+                if (CheckboxRow("npc-ai-mayhem", "Mayhem Mode", Config::NPCMayhemMode,
+                    "Temporarily grants all selectable combat abilities to targets around the player. These registrations are not saved.")) {
+                    changes.changed = true;
+                    changes.npcAIChanged = true;
+                }
+                if (FloatRow("npc-aim-min-distance", "Minimum throw distance", Config::NPCMinAimDistance, 100.f, 1500.f, "%.0f units")) {
+                    Config::NPCMaxAimDistance = std::max(Config::NPCMaxAimDistance, Config::NPCMinAimDistance);
+                    Config::NPCMaxTargetDistance = std::max(Config::NPCMaxTargetDistance, Config::NPCMaxAimDistance);
+                    changes.changed = true;
+                }
+                if (FloatRow("npc-aim-max-distance", "Maximum throw distance", Config::NPCMaxAimDistance, Config::NPCMinAimDistance, 6000.f, "%.0f units")) {
+                    Config::NPCMaxTargetDistance = std::max(Config::NPCMaxTargetDistance, Config::NPCMaxAimDistance);
+                    changes.changed = true;
+                }
+                changes.changed |= FloatRow("npc-target-max-distance", "Maximum target distance", Config::NPCMaxTargetDistance, Config::NPCMaxAimDistance, 12000.f, "%.0f units");
+                EndRows();
+            }
+            if (Config::NPCMayhemMode)
+                Im::TextDisabled("Mayhem Mode temporarily overrides these distances with its 300-3000 aim window and 6000-unit target range.");
+        }
+
         if (Group(0xf013u, "Advanced settings", "npc-ai-advanced", false)) {
             if (Config::NPCMayhemMode)
                 Im::TextDisabled("Mayhem Mode uses the former test profile for target distances and core think timings. Other advanced timings remain configurable.");
@@ -829,7 +989,7 @@ namespace
                     changes.changed |= FloatRow("npc-catch-grace", "Catch grace period", Config::NPCCatchGrace, 0.f, 5.f, "%.2f s");
                     changes.changed |= FloatRow("npc-catch-settle", "Catch settle duration", Config::NPCCatchSettle, 0.f, 5.f, "%.2f s");
                     int recallAttempts = static_cast<int>(Config::NPCMaxRecallAttempts);
-                    if (IntRow("npc-max-recall-attempts", "Maximum recall attempts", recallAttempts, 1, 10)) {
+                    if (IntRow("npc-max-recall-attempts", "Maximum recall attempts", recallAttempts, 1, 2)) {
                         Config::NPCMaxRecallAttempts = static_cast<std::uint32_t>(recallAttempts);
                         changes.changed = true;
                     }
@@ -841,7 +1001,7 @@ namespace
                     changes.changed |= FloatRow("npc-relic-block", "Relic block duration", Config::NPCRelicBlockDuration, 1.f, 120.f, "%.1f s");
                     changes.changed |= FloatRow("npc-search-delay", "Search start delay", Config::NPCSearchDelay, 0.f, 5.f, "%.2f s");
                     changes.changed |= FloatRow("npc-search-interval", "Search interval", Config::NPCSearchInterval, 0.5f, 30.f, "%.1f s");
-                    changes.changed |= FloatRow("npc-sweep-interval", "Equipped weapon sweep interval", Config::NPCSweepInterval, 1.f, 60.f, "%.1f s");
+                    changes.changed |= FloatRow("npc-sweep-interval", "Out-of-combat relic scan interval", Config::NPCSweepInterval, 1.f, 60.f, "%.1f s");
                     EndRows();
                 }
             }
@@ -1331,7 +1491,7 @@ void Config::CheckConfig(const bool a_writeChanges)
     NPCArrivalTimeout = std::clamp(NPCArrivalTimeout, 1.f, 30.f);
     NPCCatchGrace = std::clamp(NPCCatchGrace, 0.f, 5.f);
     NPCCatchSettle = std::clamp(NPCCatchSettle, 0.f, 5.f);
-    NPCMaxRecallAttempts = std::clamp(NPCMaxRecallAttempts, 1u, 10u);
+    NPCMaxRecallAttempts = std::clamp(NPCMaxRecallAttempts, 1u, 2u);
     NPCMaxUnequipAttempts = std::clamp(NPCMaxUnequipAttempts, 1u, 10u);
     NPCRelicBlockDuration = std::clamp(NPCRelicBlockDuration, 1.f, 120.f);
     NPCSearchDelay = std::clamp(NPCSearchDelay, 0.f, 5.f);
@@ -1384,13 +1544,14 @@ void Config::RegisterMenu()
     static auto* menuEvents = SKSEMenuFramework::AddEvent(OnMenuEvent, 0.f);
     static_cast<void>(menuInput);
     static_cast<void>(menuEvents);
+    SKSEMenuFramework::AddSectionItem("Registration/Relics", RenderRelics);
+    SKSEMenuFramework::AddSectionItem("Registration/NPC", RenderRegistrationNPC);
+    SKSEMenuFramework::AddSectionItem("Controls", RenderControls);
     SKSEMenuFramework::AddSectionItem("Combat", RenderCombat);
     SKSEMenuFramework::AddSectionItem("Weapon Calling", RenderCalling);
-    SKSEMenuFramework::AddSectionItem("Relics", RenderRelics);
+    SKSEMenuFramework::AddSectionItem("NPC AI", RenderNPCAI);
     SKSEMenuFramework::AddSectionItem("Spartan Rage", RenderRage);
-    SKSEMenuFramework::AddSectionItem("NPC AI", RenderNPC);
     SKSEMenuFramework::AddSectionItem("Weapon Trails", RenderTrails);
-    SKSEMenuFramework::AddSectionItem("Controls", RenderControls);
     SKSEMenuFramework::AddSectionItem("System", RenderSystem);
     spdlog::info("Registered AnArchosCombat settings pages with SKSE Menu Framework");
 }

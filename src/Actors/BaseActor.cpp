@@ -16,8 +16,10 @@ BaseActor::~BaseActor()
 BaseActor::BaseActor(RE::ActorHandle a_actorHandle) :
     actorHandle(a_actorHandle)
 {
-    if (!IsValid())
-        spdlog::debug("constructed base actor is not valid");
+    if (IsValid())
+        actorFormID = actor->formID;
+    else
+        spdlog::warn("constructed base actor is not valid");
 }
 
 RE::NiAVObject*& BaseActor::GetUpdateRHandBone()

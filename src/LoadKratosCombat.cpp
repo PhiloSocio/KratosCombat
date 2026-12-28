@@ -9,6 +9,8 @@
 #ifdef KRATOS_COMBAT_3
 
 #include "RelicManager.h"
+#include "settings.h"
+#include "util.h"
 
 static constexpr std::uint32_t kSerializationUniqueID = 'KRTS';
 

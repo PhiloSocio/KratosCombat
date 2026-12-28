@@ -8,6 +8,20 @@ class RelicWeapon;
 class Rager : public ActorCapability
 {
 public:
+    struct PersistentState
+    {
+        float rageAmount = 0.f;
+        float rageLimit = 600.f;
+        float rageBuffAmount = 20.f;
+        float rageDamageAmount = 3.f;
+        RageType rageType = RageType::kFury;
+        RageType lastTriggeredRageType = RageType::kFury;
+        RE::FormID lastEquippedObjectR = 0u;
+        RE::FormID lastEquippedObjectL = 0u;
+        bool isInRage = false;
+        bool gettingHittedInValor = false;
+    };
+
     inline static constexpr auto kType = ActorType::kRager;
 
     Rager();
@@ -44,6 +58,8 @@ public:
     void SetRageBuffAmount(float a_rageBuffAmount) noexcept { *rageBuffAmount = a_rageBuffAmount; }
     void SetRageDamageAmount(float a_rageDamageAmount) noexcept { *rageDamageAmount = a_rageDamageAmount; }
     void SetRageType(RageType a_rageType) noexcept { rageType = a_rageType; }
+    [[nodiscard]] PersistentState CapturePersistentState() const noexcept;
+    void RestorePersistentState(const PersistentState& a_state, RE::TESBoundObject* a_lastEquippedObjectR, RE::TESBoundObject* a_lastEquippedObjectL) noexcept;
 
     [[nodiscard]] RelicWeapon* FindKnownRelic(const RelicType a_type) const;
 

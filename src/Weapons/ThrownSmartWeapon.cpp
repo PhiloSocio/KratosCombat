@@ -6,6 +6,7 @@
 #include "Actors/Capabilities/Thrower.h"
 #include "Actors/Capabilities/Caller.h"
 #include "Actors/Capabilities/Rager.h"
+#include "Actors/Capabilities/Charger.h"
 #include "RelicManager.h"
 #include "Assets.h"
 #include "DebugUtil.h"
@@ -206,6 +207,7 @@ ActorCapability* ThrownSmartWeapon::GetActiveController() const noexcept
 
 bool ThrownSmartWeapon::Call(Caller* a_caller, const bool a_justDestroy, std::optional<float> a_delay)
 {
+    const auto previousCaller = caller;
     if (delayedCallTaskID) {
         AsyncUtil::TaskManager::GetSingleton().CancelTask(delayedCallTaskID);
         delayedCallTaskID = 0u;
@@ -422,7 +424,7 @@ bool ThrownSmartWeapon::Call(Caller* a_caller, const bool a_justDestroy, std::op
     } else if (projectile) {
         spdlog::debug("the projectile is already active, changing its state to arriving state...");
         SetThrowState(ThrowState::kNone);
-        if (!IsArriving())
+        if (!IsArriving() || previousCaller != caller)
             SetState(RelicWeaponState::Type::kArriving);
         if (projState == ProjectileState::kTransition) 
             projState = ProjectileState::kNone;
@@ -540,6 +542,15 @@ void ThrownSmartWeapon::Catch(const bool a_justDestroy)
         GetSoundManager().StopArrivingLoopSounds(*g_deltaTime * 3200.f);
 
         bool success = false;
+        const auto getInventoryCount = [this](RE::TESObjectREFR* a_container) {
+            if (!a_container || !weap)
+                return 0;
+            const auto inventory = a_container->GetInventory([this](RE::TESBoundObject& a_object) { return &a_object == weap; });
+            const auto it = inventory.find(weap);
+            return it != inventory.end() ? it->second.first : 0;
+        };
+        const auto lastWielder = smartWeapon.GetLastWielder();
+        const auto lastWielderActor = lastWielder && lastWielder != callerParent && lastWielder->IsValid() ? lastWielder->GetActor() : nullptr;
         if (weap && smartWeapon.ValidateCurrentReference()) {
             auto droppedReference = currentReference;
             const auto droppedReferenceID = droppedReference->formID;
@@ -594,18 +605,11 @@ void ThrownSmartWeapon::Catch(const bool a_justDestroy)
             auto transferList = identityReady ? ExtraDataUtil::FindTransferExtraList(weaponContainer, weap, expectedUniqueID) : nullptr;
             if (transferList && ExtraDataUtil::GetUniqueIDFromExtraList(transferList, std::nullopt) == expectedUniqueID) {
                 spdlog::debug("{} is leaving its stored-weapon container with instance {:04X} from extra list {:p}", weap->GetFullName(), expectedUniqueID, static_cast<void*>(transferList));
+                const auto inventoryCount = getInventoryCount(callerActor);
                 weaponContainer->RemoveItem(weap, 1, RE::ITEM_REMOVE_REASON::kStoreInContainer, transferList, callerActor);
-                auto hasExpectedIdentity = [&]() {
-                    auto inventoryEntry = ExtraDataUtil::GetInventoryEntry(callerActor, weap);
-                    if (!inventoryEntry || !inventoryEntry->extraLists) return false;
-                    for (auto* xList : *inventoryEntry->extraLists)
-                        if (ExtraDataUtil::GetUniqueIDFromExtraList(xList, std::nullopt) == expectedUniqueID)
-                            return true;
-                    return false;
-                };
-                success = hasExpectedIdentity();
-                if (!success && ExtraDataUtil::EnsureTransferInventoryIdentity(callerActor, weap, expectedUniqueID))
-                    success = hasExpectedIdentity();
+                success = getInventoryCount(callerActor) > inventoryCount;
+                if (success && !ExtraDataUtil::EnsureInventoryIdentity(callerActor, weap, expectedUniqueID))
+                    spdlog::debug("{} was transferred to {} but its inventory identity could not be verified", weap->GetFullName(), callerActor->GetName());
             } else {
                 std::uint32_t containerListCount = 0u;
                 if (containerEntry && containerEntry->extraLists)
@@ -615,21 +619,42 @@ void ThrownSmartWeapon::Catch(const bool a_justDestroy)
                     weap->GetFullName(), expectedUniqueID, containerEntry != nullptr, containerEntry ? containerEntry->countDelta : 0, containerListCount);
             }
             if (success) {
-                spdlog::debug("{} instance {:04X} catched from the stored-weapon container and verified in {}'s inventory", weap->GetFullName(), expectedUniqueID, callerActor->GetName());
+                spdlog::debug("{} instance {:04X} transferred from its stored-weapon container to {}", weap->GetFullName(), expectedUniqueID, callerActor->GetName());
             } else if (transferList) {
                 spdlog::error("{} could not be transferred from the stored-weapon container (instance {:04X}, container entry: {})",
                     weap->GetFullName(), expectedUniqueID, ExtraDataUtil::GetInventoryEntry(weaponContainer, weap) != nullptr);
             }
-        } else if (weap && HoldsWeapon(callerActor)) {
+        }
+
+        if (!success && weap && lastWielderActor && HoldsWeapon(lastWielderActor)) {
             const auto expectedUniqueID = static_cast<std::uint16_t>(smartWeapon.relicIdentity & 0xFFFFu);
-            if (!ExtraDataUtil::EnsureInventoryIdentity(callerActor, weap, expectedUniqueID))
-                spdlog::debug("{} instance {:04X} could not be verified in {}'s inventory", weap->GetFullName(), expectedUniqueID, callerActor->GetName());
-            spdlog::debug("{} catched from inventory", weap->GetFullName());
-            success = true;
-        } else spdlog::error("could not find the {}", weap->GetFullName());
+            const bool isLeft = lastWielderActor->GetEquippedObject(true) == weap;
+            if (lastWielderActor->GetEquippedObject(isLeft) == weap) {
+                if (auto wornList = ExtraDataUtil::FindWornExtraList(lastWielderActor, weap, isLeft))
+                    ExtraDataUtil::SetRelicIdentity(wornList, weap->formID, expectedUniqueID);
+                ObjectUtil::Actor::UnEquipItem(lastWielderActor, isLeft, false, false, true, true, true);
+                ObjectUtil::Actor::ResetEquipAnimationAfter(100, lastWielderActor);
+            }
+            auto transferList = ExtraDataUtil::FindTransferExtraList(lastWielderActor, weap, expectedUniqueID);
+            if (!transferList && ExtraDataUtil::EnsureInventoryIdentity(lastWielderActor, weap, expectedUniqueID))
+                transferList = ExtraDataUtil::FindTransferExtraList(lastWielderActor, weap, expectedUniqueID);
+            if (transferList) {
+                const auto inventoryCount = getInventoryCount(callerActor);
+                lastWielderActor->RemoveItem(weap, 1, RE::ITEM_REMOVE_REASON::kStoreInContainer, transferList, callerActor);
+                success = getInventoryCount(callerActor) > inventoryCount;
+                if (success && !ExtraDataUtil::EnsureInventoryIdentity(callerActor, weap, expectedUniqueID))
+                    spdlog::debug("{} transferred from {} to {}, inventory identity could not be verified", weap->GetFullName(), lastWielderActor->GetName(), callerActor->GetName());
+            }
+        }
+        if (!success && weap && HoldsWeapon(callerActor) && (!lastWielderActor || !HoldsWeapon(lastWielderActor))) {
+            const auto expectedUniqueID = static_cast<std::uint16_t>(smartWeapon.relicIdentity & 0xFFFFu);
+            success = ExtraDataUtil::EnsureInventoryIdentity(callerActor, weap, expectedUniqueID);
+            if (success)
+                spdlog::debug("{} catched from inventory", weap->GetFullName());
+        }
 
         if (success) {
-            if (ExtraDataUtil::GetInventoryEntry(callerActor, weap)) {
+            if (HoldsWeapon(callerActor)) {
                 callerParent->SetSkipEquipAnim(true);
                 callerParent->SetUnequipWhenAnimEnds(false);
                 ObjectUtil::Actor::EquipItem(callerActor, weap, callerParent->GetSkipEquipAnim(), 1U, true, false, false);
@@ -662,8 +687,13 @@ void ThrownSmartWeapon::Catch(const bool a_justDestroy)
                 }
 
                 smartWeapon.ResetCharge(smartWeapon.enchMag, smartWeapon.defaultEnchMag, true);
+                if (auto charger = callerParent->GetCapabilityAs<Charger>())
+                    charger->OnWeaponCaught(smartWeapon.relicIdentity);
             }
         }
+
+        if (!success && weap)
+            spdlog::error("could not transfer {} to {}'s inventory", weap->GetFullName(), callerActor->GetName());
 
         if (stuckedBone)   stuckedBone.reset();
         if (stuckedActor)  stuckedActor.reset();

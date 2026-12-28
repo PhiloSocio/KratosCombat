@@ -23,6 +23,7 @@ protected:
     void   InitializeTargets();
     void   RefreshTargets() override {}
     void   OnTransition(float a_delta, RE::NiPoint3& a_vel) override;
+    void   OnAttackEnd(RE::NiPoint3&) override;
     Status MainProcess(float a_delta, RE::Actor* a_target, RE::NiPoint3& a_vel) override;
 
 private:
@@ -31,5 +32,6 @@ private:
     float   angularVelocity = 5.f;
     float   waveAmplitude   = 400.f;
     float   waveFrequency   = 20.f;
+    bool    transitionToNextTarget = false;
 
 };

@@ -25,6 +25,7 @@ ThrowableRelicWeapon::ThrowableRelicWeapon(RE::TESBoundObject* a_object)
 }
 ThrowableRelicWeapon::~ThrowableRelicWeapon()
 {
+    soundData.StopAllSounds();
     UnhookProjectiles();
     thrownWeapons.clear();
 }

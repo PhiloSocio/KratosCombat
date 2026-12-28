@@ -105,14 +105,9 @@ namespace
         return Config::NPCMayhemMode ? 20.f : Config::NPCRelicBlockDuration;
     }
 
-    [[nodiscard]] float GetSearchInterval() noexcept
+    [[nodiscard]] float GetSearchInterval(const bool a_inCombat) noexcept
     {
-        return Config::NPCMayhemMode ? 2.f : Config::NPCSearchInterval;
-    }
-
-    [[nodiscard]] float GetSweepInterval() noexcept
-    {
-        return Config::NPCMayhemMode ? 8.f : Config::NPCSweepInterval;
+        return a_inCombat ? Config::NPCSearchInterval : Config::NPCSweepInterval;
     }
 }
 
@@ -356,7 +351,7 @@ void NPCAI::EnterState(const State a_state)
         powerThrow = RandomRange(0.f, 1.f) < Config::NPCPowerThrowChance;
         throwPressed = false;
         throwReleased = false;
-        graphResetSent = false;
+        throwTriggerAccepted = false;
         stateDeadline = now + Config::NPCAttackWaitTimeout + kThrowAnimTimeout;
         FaceTarget();
         break;
@@ -417,7 +412,9 @@ void NPCAI::UpdateCombatMovement()
 
     const auto eventSource = ObjectUtil::Actor::GetAnimationEventSource(actor);
     const auto player = Config::NPCMayhemMode ? RE::PlayerCharacter::GetSingleton() : nullptr;
-    const bool shouldEnable = (actor->IsInCombat() || (player && player->IsInCombat())) && !actor->IsDead();
+    const bool canMaintainThrowingDistance = GetEquippedThrowableRelic()
+        || (trackedRelicID != 0u && (state == State::kThrown || state == State::kCalling || state == State::kCatching));
+    const bool shouldEnable = canMaintainThrowingDistance && (actor->IsInCombat() || (player && player->IsInCombat())) && !actor->IsDead();
     if (!shouldEnable) {
         if (combatMovementAttempted) {
             actor->SetGraphVariableBool("CPR_EnableAdvanceRadius", false);
@@ -581,6 +578,9 @@ void NPCAI::ThinkThrowing()
     if (!throwPressed) {
         if (actor->AsActorState()->actorState1.meleeAttackState != RE::ATTACK_STATE_ENUM::kNone && now < stateTime + Config::NPCAttackWaitTimeout)
             return;
+        bool isAiming = false;
+        if (!actor->GetGraphVariableBool("bIsAiming", isAiming) || !isAiming)
+            return;
         PressThrowButton();
         releaseTime = now + Config::NPCThrowHoldDuration;
         return;
@@ -589,14 +589,19 @@ void NPCAI::ThinkThrowing()
     if (now < releaseTime)
         return;
 
-    if (throwReleased && !isThrowing) {
-        PressThrowButton();
-        releaseTime = now + Config::NPCThrowHoldDuration;
+    if (!throwReleased) {
+        ReleaseThrowButton();
+        releaseTime = now + Config::NPCThrowRetryDelay;
         return;
     }
 
-    ReleaseThrowButton();
-    releaseTime = now + Config::NPCThrowRetryDelay;
+    if (!throwTriggerAccepted) {
+        bool isAiming = false;
+        if (!actor->GetGraphVariableBool("bIsAiming", isAiming) || !isAiming)
+            return;
+        PressThrowButton();
+        releaseTime = now + Config::NPCThrowHoldDuration;
+    }
 }
 
 void NPCAI::ThinkThrown()
@@ -648,7 +653,7 @@ void NPCAI::ThinkSearching()
 
     const auto relicIdentity = parent.IsInRage() ? 0u : FindRecallCandidate();
     if (relicIdentity == 0u) {
-        nextSearchTime = now + (GetEquippedThrowableRelic() ? GetSweepInterval() : GetSearchInterval());
+        nextSearchTime = now + GetSearchInterval(IsCombatActive());
         ChangeState(State::kIdle);
         return;
     }
@@ -868,29 +873,11 @@ void NPCAI::PressThrowButton()
     if (!actor)
         return;
 
-    bool isAiming = false;
-    if (actor->GetGraphVariableBool("bIsAiming", isAiming) && !isAiming)
-        EnterAimState();
-
-    const auto press = [actor](const bool a_power) {
-        actor->SetGraphVariableBool(a_power ? "bIsPressingPowerAttackButton" : "bIsPressingAttackButton", true);
-        return actor->NotifyAnimationGraph(a_power ? "throwPowerAttackTrigger" : "throwAttackTrigger");
-    };
-
     throwReleased = false;
-    bool accepted = press(powerThrow);
-    if (!accepted) {
-        actor->SetGraphVariableBool(powerThrow ? "bIsPressingPowerAttackButton" : "bIsPressingAttackButton", false);
-        powerThrow = !powerThrow;
-        accepted = press(powerThrow);
-    }
-    NPCAI_LOG("[NPCAI] {} {} throw trigger (accepted {})", actor->GetName(), powerThrow ? "power" : "normal", accepted);
+    actor->SetGraphVariableBool(powerThrow ? "bIsPressingPowerAttackButton" : "bIsPressingAttackButton", true);
+    throwTriggerAccepted = actor->NotifyAnimationGraph(powerThrow ? "throwPowerAttackTrigger" : "throwAttackTrigger");
+    NPCAI_LOG("[NPCAI] {} {} throw trigger (accepted {})", actor->GetName(), powerThrow ? "power" : "normal", throwTriggerAccepted);
     throwPressed = true;
-
-    if (!accepted && !graphResetSent) {
-        graphResetSent = true;
-        actor->NotifyAnimationGraph("IdleStop");
-    }
 }
 
 void NPCAI::ReleaseThrowButton()
@@ -990,7 +977,12 @@ void NPCAI::FailCall()
         caller->CancelCall();
 
     RegisterCallFailure(trackedRelicID);
-    ChangeState(State::kSearching);
+    if (FindRecallCandidate()) {
+        ChangeState(State::kSearching);
+    } else {
+        nextSearchTime = GetTime() + GetSearchInterval(IsCombatActive());
+        ChangeState(State::kIdle);
+    }
 
     if (const auto actor = parent.GetActor(); actor && wasIssued)
         actor->NotifyAnimationGraph("IdleStop");
@@ -1037,7 +1029,8 @@ void NPCAI::ForgetCallFailures(const std::uint64_t a_relicIdentity)
             continue;
 
         const auto relic = RelicManager::GetSingleton()->GetActiveRelic(*it);
-        if (!relic || !relic->HasAbility(RelicAbility::kCallable) || relic->IsEquipped() || relic->GetWielder())
+        const auto wielder = relic ? relic->GetWielder() : nullptr;
+        if (!relic || !relic->HasAbility(RelicAbility::kCallable) || wielder == &parent || (!wielder && relic->IsEquipped()))
             continue;
         const auto smartRelic = relic->As<SmartRelicWeapon>();
         if (!smartRelic || (relic->GetOwner() != &parent && relic->GetLastWielder() != &parent))
@@ -1057,7 +1050,7 @@ void NPCAI::ForgetCallFailures(const std::uint64_t a_relicIdentity)
             failures = record->failures;
         }
 
-        if (failures < candidateFailures && smartRelic->IsOutsideInventory()) {
+        if (failures < candidateFailures && ((wielder && wielder != &parent) || smartRelic->IsOutsideInventory())) {
             candidate = *it;
             candidateFailures = failures;
         }
@@ -1073,10 +1066,12 @@ void NPCAI::SweepRelics()
     const auto now = GetTime();
     if (now < nextSearchTime || parent.IsInRage())
         return;
-    nextSearchTime = now + (GetEquippedThrowableRelic() ? GetSweepInterval() : GetSearchInterval());
+    nextSearchTime = now + GetSearchInterval(IsCombatActive());
 
-    if (FindRecallCandidate() != 0u)
+    if (const auto candidate = FindRecallCandidate()) {
+        trackedRelicID = candidate;
         ChangeState(State::kSearching);
+    }
 }
 
 void NPCAI::Reset()

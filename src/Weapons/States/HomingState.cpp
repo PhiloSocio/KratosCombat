@@ -89,6 +89,11 @@ void HomingState::OnTransition(float a_delta, RE::NiPoint3& a_vel)
         process = Process::kMain;
     }
 }
+void HomingState::OnAttackEnd(RE::NiPoint3&)
+{
+    transitionToNextTarget = GetNextTarget() != nullptr;
+    transitionDuration = transitionToNextTarget ? 0.5f : 0.1f;
+}
 Status HomingState::MainProcess(float a_delta, RE::Actor* a_target, RE::NiPoint3& a_vel)
 {
     if (a_target && projLivingTime > 0.69f) {
@@ -101,6 +106,21 @@ Status HomingState::MainProcess(float a_delta, RE::Actor* a_target, RE::NiPoint3
 
     auto throwerActor = GetControllerActor();
     if (!throwerActor) return Status::kCancelled;
+
+    if (process == Process::kTransition && transitionToNextTarget) {
+        if (auto nextTarget = GetNextTarget()) {
+            auto desiredVelocity = GetTargetBonePosition(nextTarget) - weapon.position;
+            desiredVelocity.Unitize();
+            const float targetSpeed = speed * (livingTime > 0.5f && projLivingTime < 1.f ? projLivingTime + 0.2f : 1.f);
+            desiredVelocity *= targetSpeed;
+            const float blend = 1.f - std::exp(-a_delta / transitionDuration);
+            a_vel += (desiredVelocity - a_vel) * blend;
+            DampVerticalVelocity(a_vel, nextTarget->GetPosition());
+            return Status::kRunning;
+        }
+        transitionToNextTarget = false;
+        transitionDuration = 0.1f;
+    }
 
     const float waveSin = waveAmplitude * std::cos(waveFrequency * livingTime);
     const float waveCos = waveAmplitude * std::sin(waveFrequency * livingTime);

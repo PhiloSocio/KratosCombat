@@ -1,8 +1,10 @@
 #include "events.h"
+#include "settings.h"
 #include "util.h"
 
 #ifdef KRATOS_COMBAT_3
     #include "Assets.h"
+    #include "Actors/Kratos.h"
     #include "RelicManager.h"
     #include "Actors/Capabilities/Aimer.h"
 #else
@@ -717,13 +719,16 @@ EventChecker InputEventTracker::ProcessEvent(RE::InputEvent* const *a_event, RE:
                 auto playerActor = relicManager ? relicManager->GetPlayer() : nullptr;
                 if (playerActor && playerActor->IsValid()) {
                     if (button->IsDown()) {
-                        if (playerActor->IsWantAim()) {
+                        if (playerActor->GetRightHandRelic() && playerActor->IsWantAim()) {
                             playerCharacter->SetGraphVariableBool("bIsPressingAttackButton", true);
                             playerCharacter->NotifyAnimationGraph("throwAttackTrigger");
                         }
                     } else if (button->IsUp()) {
-                        playerCharacter->SetGraphVariableBool("bIsPressingAttackButton", false);
-                        playerCharacter->NotifyAnimationGraph("throwAttackRelease");
+                        bool isPressing = false;
+                        if (playerCharacter->GetGraphVariableBool("bIsPressingAttackButton", isPressing) && isPressing) {
+                            playerCharacter->SetGraphVariableBool("bIsPressingAttackButton", false);
+                            playerCharacter->NotifyAnimationGraph("throwAttackRelease");
+                        }
                     }
                 }
             }
@@ -732,13 +737,16 @@ EventChecker InputEventTracker::ProcessEvent(RE::InputEvent* const *a_event, RE:
                 auto playerActor = relicManager ? relicManager->GetPlayer() : nullptr;
                 if (playerActor && playerActor->IsValid()) {
                     if (button->IsDown()) {
-                        if (playerActor->IsWantAim()) {
+                        if (playerActor->GetRightHandRelic() && playerActor->IsWantAim()) {
                             playerCharacter->SetGraphVariableBool("bIsPressingPowerAttackButton", true);
                             playerCharacter->NotifyAnimationGraph("throwPowerAttackTrigger");
                         }
                     } else if (button->IsUp()) {
-                        playerCharacter->SetGraphVariableBool("bIsPressingPowerAttackButton", false);
-                        playerCharacter->NotifyAnimationGraph("throwPowerAttackRelease");
+                        bool isPressing = false;
+                        if (playerCharacter->GetGraphVariableBool("bIsPressingPowerAttackButton", isPressing) && isPressing) {
+                            playerCharacter->SetGraphVariableBool("bIsPressingPowerAttackButton", false);
+                            playerCharacter->NotifyAnimationGraph("throwPowerAttackRelease");
+                        }
                     }
                 }
             }

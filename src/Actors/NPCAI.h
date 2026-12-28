@@ -126,7 +126,7 @@ private:
     bool powerThrow = false;
     bool throwPressed = false;
     bool throwReleased = false;
-    bool graphResetSent = false;
+    bool throwTriggerAccepted = false;
     bool callIssued = false;
     bool weaponIncoming = false;
     std::uint8_t unequipAttempts = 0u;

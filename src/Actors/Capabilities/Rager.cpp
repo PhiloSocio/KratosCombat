@@ -38,6 +38,48 @@ void Rager::OnAttach(BaseActor* a_actor)
     rageType = (RageType)Config::RageType;
 }
 
+Rager::PersistentState Rager::CapturePersistentState() const noexcept
+{
+    PersistentState state;
+    state.rageAmount = *rage;
+    state.rageLimit = *rageLimit;
+    state.rageBuffAmount = *rageBuffAmount;
+    state.rageDamageAmount = *rageDamageAmount;
+    state.rageType = rageType;
+    state.lastTriggeredRageType = lastTriggeredRage;
+    state.lastEquippedObjectR = _LastEquippedObjectR ? _LastEquippedObjectR->formID : 0u;
+    state.lastEquippedObjectL = _LastEquippedObjectL ? _LastEquippedObjectL->formID : 0u;
+    state.isInRage = _isInRage;
+    state.gettingHittedInValor = _gettingHittedInValor;
+    return state;
+}
+
+void Rager::RestorePersistentState(const PersistentState& a_state, RE::TESBoundObject* a_lastEquippedObjectR, RE::TESBoundObject* a_lastEquippedObjectL) noexcept
+{
+    const auto validRageType = [](const RageType a_type) {
+        return static_cast<std::uint8_t>(a_type) <= static_cast<std::uint8_t>(RageType::kLegacy) ? a_type : RageType::kFury;
+    };
+    rageType = validRageType(a_state.rageType);
+    lastTriggeredRage = validRageType(a_state.lastTriggeredRageType);
+    *rageLimit = std::isfinite(a_state.rageLimit) ? std::max(a_state.rageLimit, 1.f) : 600.f;
+    *rage = std::isfinite(a_state.rageAmount) ? std::clamp(a_state.rageAmount, 0.f, *rageLimit) : 0.f;
+    *rageBuffAmount = std::isfinite(a_state.rageBuffAmount) ? std::max(a_state.rageBuffAmount, 0.f) : 20.f;
+    *rageDamageAmount = std::isfinite(a_state.rageDamageAmount) ? std::max(a_state.rageDamageAmount, 0.f) : 3.f;
+    _LastEquippedObjectR = a_lastEquippedObjectR;
+    _LastEquippedObjectL = a_lastEquippedObjectL;
+    _isInRage = a_state.isInRage;
+    _isWantFinishRage = false;
+    _gettingHittedInValor = a_state.gettingHittedInValor;
+
+    if (parent && parent->IsValid()) {
+        parent->isInRage = _isInRage;
+        if (auto actor = parent->GetActor()) {
+            actor->SetGraphVariableInt("iRageType", static_cast<std::int32_t>(lastTriggeredRage));
+            actor->SetGraphVariableBool("IsInRage", _isInRage);
+        }
+    }
+}
+
 float Rager::CalcRageDamageOrBuffAmount(const float a_amount, const float a_mult)
 {
     if (a_amount == 0.f) return 0.f;

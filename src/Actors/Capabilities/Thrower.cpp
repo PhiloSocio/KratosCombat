@@ -2,6 +2,7 @@
 #include "Assets.h"
 #include "util.h"
 #include "Weapons/SmartRelicWeapon.h"
+#include "Actors/BaseActor.h"
 #include "RelicManager.h"
 
 using namespace MathUtil;

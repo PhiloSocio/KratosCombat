@@ -68,6 +68,7 @@ public:
     void SetTitles(std::uint32_t a_titles) { titles = static_cast<ActorType>(a_titles); };
 
     [[nodiscard]] RE::Actor* GetActor() const { return actor; };
+    [[nodiscard]] RE::FormID GetActorFormID() const noexcept { return actorFormID; }
     [[nodiscard]] const RE::ActorHandle& GetActorHandle() const { return actorHandle; };
 
     [[nodiscard]] bool IsValid() { actor = actorHandle ? actorHandle.get().get() : nullptr; return actor != nullptr; };
@@ -132,6 +133,7 @@ friend class Rager;
 
     RE::ActorHandle actorHandle;
     RE::Actor* actor = nullptr;
+    RE::FormID actorFormID = 0u;
 
     RE::NiAVObject* RHandBone = nullptr;
     RE::NiAVObject* LHandBone = nullptr;
