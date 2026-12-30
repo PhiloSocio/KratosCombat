@@ -831,24 +831,23 @@ EventChecker ContainerChangedTracker::ProcessEvent(const RE::TESContainerChanged
                 auto referenceObject = a_reference ? a_reference->GetObjectReference() : nullptr;
                 return referenceObject && referenceObject->formID == weapon->formID;
             };
+            auto newForm = RE::TESForm::LookupByID(a_event->newContainer);
+            auto newActor = newForm ? newForm->As<RE::Actor>() : nullptr;
             if (oldActor) {
                 auto droppedReference = eventReference;
                 if (!droppedReference || droppedReference == oldActor || !isWeaponReference(droppedReference)) {
-                    auto newForm = RE::TESForm::LookupByID(a_event->newContainer);
                     auto newReference = newForm ? newForm->As<RE::TESObjectREFR>() : nullptr;
                     if (newReference && newReference != oldActor && isWeaponReference(newReference))
                         droppedReference = newReference;
                 }
                 if (droppedReference && droppedReference != oldActor && isWeaponReference(droppedReference))
                     RelicManager::GetSingleton()->OnDrop(oldActor, weapon, droppedReference, oldActor->IsPlayerRef());
+                if (newActor && newActor->IsPlayerRef() && !oldActor->IsPlayerRef())
+                    RelicManager::GetSingleton()->OnInventoryTransfer(oldActor, newActor, weapon, a_event->uniqueID);
             }
 
-            if (a_event->oldContainer == 0x0 && a_event->newContainer != 0x0) {
-                auto newForm = RE::TESForm::LookupByID(a_event->newContainer);
-                auto newActor = newForm ? newForm->As<RE::Actor>() : nullptr;
-                if (newActor)
-                    RelicManager::GetSingleton()->OnWorldPickup(newActor, weapon);
-            }
+            if (a_event->oldContainer == 0x0 && newActor)
+                RelicManager::GetSingleton()->OnWorldPickup(newActor, weapon, !newActor->IsPlayerRef() && isWeaponReference(eventReference) ? eventReference : nullptr, a_event->uniqueID);
         }
     }
 #endif

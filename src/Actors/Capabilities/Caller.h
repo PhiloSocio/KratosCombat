@@ -22,6 +22,7 @@ public:
     [[nodiscard]] ActorType GetType() const override { return ActorType::kCaller; }
 
     [[nodiscard]] RelicWeapon* FindCallableRelic() const noexcept;
+    [[nodiscard]] std::vector<RelicWeapon*> FindCallableRelics(const bool a_stolenOnly, const float a_radius, const bool a_includeSkillBlocked = false, const bool a_inventoryRestricted = false, const bool a_incomingOnly = false, const bool a_excludeIncomingHostile = false) const noexcept;
     [[nodiscard]] RelicWeapon* GetCallableRelic() noexcept;
     void CallWeapon(SmartRelicWeapon* a_weaponToCall = nullptr);
     void RequestRelic(const std::uint64_t a_relicIdentity) noexcept { _requestedRelic = a_relicIdentity; }
@@ -36,11 +37,13 @@ private:
             kStealing,
             kSheathed,
             kAbandoned,
-            kStolen,
             kHoming,
             kIdle,
             kStucked,
-            kDropped
+            kDropped,
+            kStolen,
+            kNearHostile,
+            kArrivingHostile
         };
         RelicWeapon* weapon = nullptr;
         State state;
@@ -52,4 +55,5 @@ private:
 
     RelicWeapon* _weaponToCall = nullptr;
     std::uint64_t _requestedRelic = 0u;
+    mutable std::vector<std::pair<RE::FormID, float>> attemptedIncomingProjectiles;
 };

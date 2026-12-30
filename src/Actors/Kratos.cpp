@@ -55,8 +55,7 @@ void Kratos::ApplyAbilities()
         EndRage(false, false, false);
 
     const auto actor = IsValid() ? GetActor() : nullptr;
-    const bool aiEnabled = actor && !actor->IsPlayerRef() && Config::NPC_AI_Enabled &&
-                          (abilities & kNPCCombatAbilityMask) == kNPCCombatAbilityMask;
+    const bool aiEnabled = actor && !actor->IsPlayerRef() && Config::NPC_AI_Enabled && (abilities & kCallerAbility);
     if (!aiEnabled)
         ai.SetEnabled(false);
 
@@ -89,8 +88,7 @@ void Kratos::RefreshAIState()
 {
     const auto actor = IsValid() ? GetActor() : nullptr;
     const auto abilities = registeredAbilities | mayhemAbilities;
-    const bool aiEnabled = actor && !actor->IsPlayerRef() && Config::NPC_AI_Enabled &&
-                           (abilities & kNPCCombatAbilityMask) == kNPCCombatAbilityMask;
+    const bool aiEnabled = actor && !actor->IsPlayerRef() && Config::NPC_AI_Enabled && (abilities & kCallerAbility);
     ai.SetEnabled(aiEnabled);
 }
 

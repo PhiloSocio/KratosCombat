@@ -127,9 +127,7 @@ bool ThrowableRelicWeapon::CacheWeaponModel(RE::NiAVObject* a_sourceModel) noexc
         spdlog::debug("{} cannot cache its weapon model: weapon bone is unavailable", weap ? weap->GetFullName() : "unknown weapon");
         return false;
     }
-    if (weaponModel)
-        return true;
-
+    const auto previousModel = weaponModel.get();
     auto modelObject = a_sourceModel->Clone();
     auto modelNode = modelObject ? modelObject->AsNode() : nullptr;
     if (!modelNode || modelNode->GetChildren().empty()) {
@@ -139,7 +137,7 @@ bool ThrowableRelicWeapon::CacheWeaponModel(RE::NiAVObject* a_sourceModel) noexc
 
     weaponModel.reset(modelNode);
     weaponModel->local = RE::NiTransform();
-    spdlog::debug("{} cached its weapon model from {:p}", weap ? weap->GetFullName() : "unknown weapon", static_cast<const void*>(a_sourceModel));
+    spdlog::debug("{} cached its weapon model from {:p} (previous cache {:p})", weap ? weap->GetFullName() : "unknown weapon", static_cast<const void*>(a_sourceModel), static_cast<const void*>(previousModel));
     return true;
 }
 std::unique_ptr<ThrownWeapon> ThrowableRelicWeapon::CreateThrownWeapon()

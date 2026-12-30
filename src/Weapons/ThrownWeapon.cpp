@@ -562,15 +562,16 @@ void ThrownWeapon::TransferToWeaponContainer(RE::Actor* a_actor)
     ObjectUtil::Actor::UnEquipItem(a_actor, false, false, false, true, true, true);
     ObjectUtil::Actor::ResetEquipAnimationAfter(100, a_actor);
     auto transferList = ExtraDataUtil::FindTransferExtraList(a_actor, weap, uniqueID);
-    if (transferList && ExtraDataUtil::GetUniqueIDFromExtraList(transferList, std::nullopt) != uniqueID)
+    if (transferList && !ExtraDataUtil::HasRelicIdentity(transferList, weap->formID, uniqueID))
         transferList = nullptr;
     if (!transferList && uniqueID != 0u && ExtraDataUtil::EnsureInventoryIdentity(a_actor, weap, uniqueID))
         transferList = ExtraDataUtil::FindTransferExtraList(a_actor, weap, uniqueID);
-    if (!transferList || uniqueID == 0u || ExtraDataUtil::GetUniqueIDFromExtraList(transferList, std::nullopt) != uniqueID) {
+    if (!transferList || uniqueID == 0u || !ExtraDataUtil::HasRelicIdentity(transferList, weap->formID, uniqueID)) {
         spdlog::error("{} throw inventory transfer aborted: instance {:04X} has no exact source extra list in {}'s inventory", weap->GetFullName(), uniqueID, a_actor->GetName());
         return;
     }
     spdlog::debug("{} is entering its stored-weapon container with instance {:04X} from extra list {:p}", weap->GetFullName(), uniqueID, static_cast<void*>(transferList));
+    const auto previousLists = ExtraDataUtil::GetInventoryExtraListSnapshot(container, weap);
     a_actor->RemoveItem(weap, 1, RE::ITEM_REMOVE_REASON::kStoreInContainer, transferList, container);
 
     auto containerEntry = ExtraDataUtil::GetInventoryEntry(container, weap);
@@ -579,12 +580,8 @@ void ThrownWeapon::TransferToWeaponContainer(RE::Actor* a_actor)
         return;
     }
 
-    if (!ExtraDataUtil::EnsureTransferInventoryIdentity(container, weap, uniqueID)) {
-        spdlog::error("{} identity {:04X} could not be repaired in the stored-weapon container", weap->GetFullName(), uniqueID);
-        return;
-    }
-    auto storedList = ExtraDataUtil::FindTransferExtraList(container, weap, uniqueID);
-    if (!storedList || ExtraDataUtil::GetUniqueIDFromExtraList(storedList, std::nullopt) != uniqueID) {
+    auto storedList = ExtraDataUtil::FindTransferredExtraList(container, weap, transferList, previousLists, uniqueID);
+    if (!storedList || !ExtraDataUtil::HasRelicIdentity(storedList, weap->formID, uniqueID)) {
         spdlog::error("{} throw inventory transfer failed: instance {:04X} was not preserved in its stored-weapon container", weap->GetFullName(), uniqueID);
         return;
     }

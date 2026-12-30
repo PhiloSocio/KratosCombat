@@ -23,7 +23,7 @@ std::optional<RelicManager::RelicIdentity> RelicManager::GetRelicIdentityFromExt
 {
     if (!a_object || !a_extraList || a_object->formID == 0x0) return std::nullopt;
 
-    if (auto xUID = a_extraList->GetByType<RE::ExtraUniqueID>(); xUID && xUID->uniqueID != 0x0 && xUID->pad16 == 6969u)
+    if (auto xUID = a_extraList->GetByType<RE::ExtraUniqueID>(); xUID && xUID->uniqueID != 0x0 && xUID->baseID == a_object->formID && xUID->pad16 == 6969u)
         return MakeRelicIdentity(a_object->formID, xUID->uniqueID);
 
     return std::nullopt;
@@ -35,22 +35,16 @@ std::optional<RelicManager::RelicIdentity> RelicManager::GetStampedRelicIdentity
 
     const RE::FormID formID = a_object->formID;
     if (formID == 0x0) return std::nullopt;
+    if (a_extraList)
+        return GetRelicIdentityFromExtraList(a_object, a_extraList);
 
     auto entry = ExtraDataUtil::GetInventoryEntry(a_actor, a_object);
     if (entry && entry->extraLists) {
         for (auto* xList : *entry->extraLists) {
-            if (!xList || (a_extraList && xList != a_extraList))
+            if (!xList)
                 continue;
-            if (auto xUID = xList->GetByType<RE::ExtraUniqueID>(); xUID && xUID->uniqueID != 0x0 && xUID->pad16 == 6969u)
+            if (auto xUID = xList->GetByType<RE::ExtraUniqueID>(); xUID && xUID->uniqueID != 0x0 && xUID->baseID == formID && xUID->pad16 == 6969u)
                 return MakeRelicIdentity(formID, xUID->uniqueID);
-        }
-        if (a_extraList) {
-            for (auto* xList : *entry->extraLists) {
-                if (!xList)
-                    continue;
-                if (auto xUID = xList->GetByType<RE::ExtraUniqueID>(); xUID && xUID->uniqueID != 0x0 && xUID->pad16 == 6969u)
-                    return MakeRelicIdentity(formID, xUID->uniqueID);
-            }
         }
     }
 
@@ -66,37 +60,21 @@ std::optional<RelicManager::RelicIdentity> RelicManager::FindRegisteredRelicByFo
 
     const RE::FormID formID = a_object->formID;
     const auto involvesActor = [a_actor](BaseActor* a_wrapper) {
-        return a_wrapper && a_wrapper->GetActor() == a_actor;
+        return a_wrapper && (a_wrapper->GetActor() == a_actor || a_wrapper->GetActorFormID() == a_actor->formID);
     };
 
     ReadLocker lock(activeRelicsMapLock);
-    std::optional<RelicIdentity> onlyIdentity;
     std::optional<RelicIdentity> relatedIdentity;
-    std::uint32_t candidateCount = 0u;
     std::uint32_t relatedCount = 0u;
-    bool onlyBelongsToOther = false;
     for (const auto& [identity, relic] : activeRelics) {
         if (!relic || GetRelicBaseFormID(*relic) != formID)
             continue;
-        ++candidateCount;
-        onlyIdentity = identity;
-        const bool related = involvesActor(relic->GetWielder()) || involvesActor(relic->GetLastWielder()) || involvesActor(relic->GetOwner());
-        const auto carrier = relic->GetCarrier();
-        const auto relicOwner = relic->GetOwner();
-        onlyBelongsToOther = !related && ((carrier && carrier->GetActor() != a_actor) || (relicOwner && relicOwner->GetActor() && !relicOwner->GetActor()->IsPlayerRef() && relicOwner->GetActor() != a_actor));
-        if (related) {
+        if (involvesActor(relic->GetWielder()) || involvesActor(relic->GetLastWielder()) || involvesActor(relic->GetOwner())) {
             ++relatedCount;
             relatedIdentity = identity;
         }
     }
-    if (candidateCount == 1u) {
-        if (onlyBelongsToOther && !a_actor->IsPlayerRef()) {
-            return std::nullopt;
-        }
-        return onlyIdentity;
-    }
-    if (relatedCount == 1u) return relatedIdentity;
-    return std::nullopt;
+    return relatedCount == 1u ? relatedIdentity : std::nullopt;
 }
 
 std::optional<RelicManager::RelicIdentity> RelicManager::GetRelicIdentity(RE::Actor* a_actor, RE::TESBoundObject* a_object, RE::ExtraDataList* a_extraList)
@@ -111,21 +89,61 @@ std::optional<RelicManager::RelicIdentity> RelicManager::GetRelicIdentity(RE::Ac
         return stamped;
 
     auto entry = ExtraDataUtil::GetInventoryEntry(a_actor, a_object);
+    const auto resolveRelatedInventoryRelic = [&]() -> std::optional<RelicIdentity> {
+        if (!entry || entry->countDelta != 1u)
+            return std::nullopt;
+        const auto identity = FindRegisteredRelicByForm(a_actor, a_object);
+        auto relic = identity ? GetActiveRelic(*identity) : nullptr;
+        if (!relic)
+            return std::nullopt;
+        const auto throwable = relic->As<ThrowableRelicWeapon>();
+        if (throwable && throwable->IsOutsideInventory())
+            return std::nullopt;
+        const auto isActor = [a_actor](BaseActor* a_wrapper) {
+            return a_wrapper && a_wrapper->GetActorFormID() == a_actor->formID;
+        };
+        if (isActor(relic->GetWielder()) || isActor(relic->GetCarrier()))
+            return identity;
+        return std::nullopt;
+    };
+    if (a_extraList) {
+        if (auto xUID = a_extraList->GetByType<RE::ExtraUniqueID>(); xUID && xUID->uniqueID != 0u && xUID->baseID == formID) {
+            const auto identity = MakeRelicIdentity(formID, xUID->uniqueID);
+            if (auto relic = GetActiveRelic(identity)) {
+                const auto isActor = [a_actor](BaseActor* a_wrapper) {
+                    return a_wrapper && a_wrapper->GetActorFormID() == a_actor->formID;
+                };
+                if (xUID->pad16 == 6969u || isActor(relic->GetOwner()) || isActor(relic->GetWielder()) || isActor(relic->GetLastWielder()))
+                    return identity;
+            }
+        }
+        if (entry && entry->extraLists
+            && std::find(entry->extraLists->begin(), entry->extraLists->end(), a_extraList) != entry->extraLists->end()) {
+            if (auto identity = resolveRelatedInventoryRelic())
+                return identity;
+            if (stamped)
+                spdlog::debug("GetRelicIdentity: {} inventory instance identity {:x} is not registered", a_object->GetName(), *stamped);
+            return std::nullopt;
+        }
+    }
+
     if (entry && entry->extraLists) {
         for (auto* xList : *entry->extraLists) {
-            if (auto uniqueID = ExtraDataUtil::GetUniqueIDFromExtraList(xList)) {
-                const auto identity = MakeRelicIdentity(formID, *uniqueID);
-                if (GetActiveRelic(identity))
-                    return identity;
+            if (auto xUID = xList ? xList->GetByType<RE::ExtraUniqueID>() : nullptr; xUID && xUID->uniqueID != 0u && xUID->baseID == formID) {
+                const auto identity = MakeRelicIdentity(formID, xUID->uniqueID);
+                if (auto relic = GetActiveRelic(identity)) {
+                    const auto isActor = [a_actor](BaseActor* a_wrapper) {
+                        return a_wrapper && a_wrapper->GetActorFormID() == a_actor->formID;
+                    };
+                    if (xUID->pad16 == 6969u || isActor(relic->GetOwner()) || isActor(relic->GetWielder()) || isActor(relic->GetLastWielder()))
+                        return identity;
+                }
             }
         }
     }
 
-    if (auto registered = FindRegisteredRelicByForm(a_actor, a_object)) {
-        if (stamped)
-            (void)ExtraDataUtil::EnsureInventoryIdentity(a_actor, a_object, static_cast<std::uint16_t>(*registered & 0xFFFFu));
+    if (auto registered = resolveRelatedInventoryRelic())
         return registered;
-    }
 
     if (stamped)
         spdlog::debug("GetRelicIdentity: {} identity {:x} is stamped but not registered", a_object->GetName(), *stamped);
@@ -312,7 +330,7 @@ RelicWeapon* RelicManager::GetActiveRelic(RelicManager::RelicIdentity a_identity
     auto it = activeRelics.find(a_identity);
     return it != activeRelics.end() ? it->second.get() : nullptr;
 }
-std::vector<RelicWeapon*> RelicManager::GetNearbyCallableRelics(RE::Actor* a_actor, const float a_radius)
+std::vector<RelicWeapon*> RelicManager::GetNearbyCallableRelics(RE::Actor* a_actor, const float a_radius, const float a_projectileRadius, const bool a_projectilesOnly)
 {
     std::vector<RelicWeapon*> result;
     if (!a_actor || a_radius <= 0.f)
@@ -336,11 +354,13 @@ std::vector<RelicWeapon*> RelicManager::GetNearbyCallableRelics(RE::Actor* a_act
         }
     };
 
-    addInventory(a_actor);
-    if (player && player->IsValid())
-        addInventory(player->GetActor());
-    for (const auto& entry : activeActors)
-        addInventory(entry.first ? entry.first.get().get() : nullptr);
+    if (!a_projectilesOnly) {
+        addInventory(a_actor);
+        if (player && player->IsValid())
+            addInventory(player->GetActor());
+        for (const auto& entry : activeActors)
+            addInventory(entry.first ? entry.first.get().get() : nullptr);
+    }
 
     std::vector<RelicWeapon*> relicSnapshot;
     {
@@ -357,7 +377,7 @@ std::vector<RelicWeapon*> RelicManager::GetNearbyCallableRelics(RE::Actor* a_act
             if (auto throwable = relic->As<ThrowableRelicWeapon>()) {
                 for (const auto& [projectile, runtime] : throwable->thrownWeapons) {
                     if (projectile && runtime && runtime->projectile == projectile && !runtime->isAuxiliary && !runtime->isDestroyed.load(std::memory_order_acquire)
-                        && origin.GetDistance(runtime->position) <= a_radius) {
+                        && origin.GetDistance(runtime->position) <= std::max(a_radius, a_projectileRadius)) {
                         nearby = true;
                         break;
                     }
@@ -465,11 +485,13 @@ std::optional<RelicManager::RelicIdentity> RelicManager::ResolveDroppedRelicIden
     if (formID == 0x0) return std::nullopt;
 
     if (a_droppedReference) {
-        if (auto uniqueID = GetUniqueIDFromExtraList(GetReferenceExtraList(a_droppedReference)); uniqueID && *uniqueID != 0x0) {
-            const auto identity = MakeRelicIdentity(formID, *uniqueID);
-            ReadLocker lock(activeRelicsMapLock);
-            if (activeRelics.contains(identity))
-                return identity;
+        if (auto referenceList = GetReferenceExtraList(a_droppedReference)) {
+            if (auto xUID = referenceList->GetByType<RE::ExtraUniqueID>(); xUID && xUID->baseID == formID && xUID->uniqueID != 0u) {
+                const auto identity = MakeRelicIdentity(formID, xUID->uniqueID);
+                ReadLocker lock(activeRelicsMapLock);
+                if (activeRelics.contains(identity))
+                    return identity;
+            }
         }
     }
 
@@ -485,12 +507,18 @@ std::optional<RelicManager::RelicIdentity> RelicManager::ResolveDroppedRelicIden
     }
     {
         ReadLocker lock(activeRelicsMapLock);
+        std::optional<RelicIdentity> relatedIdentity;
         for (const auto& [identity, relic] : activeRelics) {
             if (!relic || GetRelicBaseFormID(*relic) != formID)
                 continue;
-            if (belongsToDropper(relic->GetLastWielder()) || belongsToDropper(relic->GetOwner()))
-                return identity;
+            if (belongsToDropper(relic->GetLastWielder()) || belongsToDropper(relic->GetOwner())) {
+                if (relatedIdentity)
+                    return std::nullopt;
+                relatedIdentity = identity;
+            }
         }
+        if (relatedIdentity)
+            return relatedIdentity;
         std::optional<RelicIdentity> matchingIdentity;
         for (const auto& [identity, relic] : activeRelics) {
             if (!relic || GetRelicBaseFormID(*relic) != formID)
@@ -526,8 +554,9 @@ RE::TESObjectREFR* RelicManager::FindDroppedReference(RE::Actor* a_actor, RE::TE
                 continue;
 
             ++candidateCount;
-            if (auto uniqueID = GetUniqueIDFromExtraList(&reference->extraList)) {
-                if (*uniqueID == expectedUniqueID)
+            const auto xUID = reference->extraList.GetByType<RE::ExtraUniqueID>();
+            if (xUID) {
+                if (xUID->baseID == formID && xUID->uniqueID == expectedUniqueID)
                     return reference;
             } else {
                 uniqueIDlessCandidate = reference;
@@ -559,8 +588,9 @@ RE::TESObjectREFR* RelicManager::FindDroppedReference(RE::Actor* a_actor, RE::TE
                 continue;
 
             ++candidateCount;
-            if (auto uniqueID = GetUniqueIDFromExtraList(&reference->extraList)) {
-                if (*uniqueID == expectedUniqueID)
+            const auto xUID = reference->extraList.GetByType<RE::ExtraUniqueID>();
+            if (xUID) {
+                if (xUID->baseID == formID && xUID->uniqueID == expectedUniqueID)
                     return reference;
             } else {
                 uniqueIDlessCandidate = reference;
@@ -577,6 +607,11 @@ void RelicManager::OnDrop(RE::Actor* a_actor, const RE::TESBoundObject* a_object
 {
     if (!a_actor || !Config::SpecialWeapon) return;
     if (!a_object || !a_object->IsWeapon()) return;
+
+    if (a_droppedReference)
+        spdlog::debug("OnDrop entry: {} actor {} reference {:08X}, enabled {}, 3D {:p}, attempt {}",
+            a_object->GetName(), a_actor->GetName(), a_droppedReference->formID, !a_droppedReference->IsDisabled(),
+            static_cast<const void*>(a_droppedReference->GetCurrent3D()), a_attempt);
 
     if (a_isPlayerDrop) {
         if (auto player = RE::PlayerCharacter::GetSingleton())
@@ -624,53 +659,128 @@ void RelicManager::OnDrop(RE::Actor* a_actor, const RE::TESBoundObject* a_object
     }
 
     auto relic = it->second.get();
+    if (a_droppedReference->IsDisabled()) {
+        spdlog::warn("OnDrop: newly dropped {} reference {:08X} was already disabled; re-enabling it",
+            a_object->GetName(), a_droppedReference->formID);
+        a_droppedReference->Enable(false);
+    }
     if (!ExtraDataUtil::SetRelicIdentity(&a_droppedReference->extraList, GetRelicBaseFormID(*relic), GetRelicUniqueID(*relic)))
         spdlog::error("OnDrop: could not stamp relic identity {:016X} onto dropped reference {:08X}", *relicID, a_droppedReference->formID);
-    if (relic->currentReference == a_droppedReference) return;
-
+    const bool alreadyTracked = relic->currentReference == a_droppedReference;
     a_droppedReference->inGameFormFlags.set(RE::TESForm::InGameFormFlag::kForcedPersistent);
-    if (auto wielder = relic->GetWielder(); wielder && (a_isPlayerDrop || wielder->GetActor() == a_actor))
-        relic->SetWielder(nullptr);
+    if (!alreadyTracked) {
+        if (auto wielder = relic->GetWielder(); wielder && (a_isPlayerDrop || wielder->GetActor() == a_actor))
+            relic->SetWielder(nullptr);
+        relic->SetCurrentReference(a_droppedReference);
+    }
+    spdlog::debug("OnDrop recorded: {} reference {:08X}, enabled {}, 3D {:p}, identity {:016X}, already tracked {}",
+        a_object->GetName(), a_droppedReference->formID, !a_droppedReference->IsDisabled(),
+        static_cast<const void*>(a_droppedReference->GetCurrent3D()), *relicID, alreadyTracked);
 
-    relic->SetCurrentReference(a_droppedReference);
+    const auto droppedHandle = a_droppedReference->CreateRefHandle();
+    const auto droppedFormID = a_droppedReference->formID;
+    for (const auto delay : { 0.03f, 0.10f, 0.30f }) {
+        AsyncUtil::TaskManager::GetSingleton().AddDelayedTask(delay, [droppedHandle, droppedFormID, delay]() {
+            auto reference = droppedHandle.get().get();
+            if (!reference) {
+                spdlog::warn("OnDrop state sample: reference {:08X} no longer resolves after {:.2f}s", droppedFormID, delay);
+                return;
+            }
+            spdlog::debug("OnDrop state sample: reference {:08X} after {:.2f}s, enabled {}, 3D {:p}",
+                droppedFormID, delay, !reference->IsDisabled(), static_cast<const void*>(reference->GetCurrent3D()));
+        });
+    }
 
     spdlog::info("{} type relic {} dropped by {} at reference {:08X}; callable reference recorded",
         static_cast<std::uint8_t>(relic->GetType()), relic->weap->GetFullName(), a_actor->GetName(), a_droppedReference->formID);
 }
 
-void RelicManager::OnPickUp(RE::Actor* a_actor, RE::TESBoundObject* a_object, std::int32_t a_count, RE::TESObjectREFR* a_fromRefr, std::optional<RelicManager::RelicIdentity> a_identity)
+void RelicManager::OnPickUp(RE::Actor* a_actor, RE::TESBoundObject* a_object, std::int32_t a_count, RE::TESObjectREFR* a_fromRefr, std::optional<RelicManager::RelicIdentity> a_identity, RE::ExtraDataList* a_transferList)
 {
     if (!a_actor || !Config::SpecialWeapon) return;
     if (!a_object || !a_object->IsWeapon()) return;
 
+    std::optional<RelicIdentity> referenceIdentity;
     if (a_fromRefr) {
-        WriteLocker lock(activeRelicsMapLock);
-        for (auto& [identity, relic] : activeRelics) {
-            if (relic && relic->currentReference == a_fromRefr) {
-                relic->currentReference = nullptr;
-                spdlog::debug("OnPickUp: cleared dropped reference {:08X} for {}", a_fromRefr->formID, a_object->GetName());
+        ReadLocker lock(activeRelicsMapLock);
+        for (const auto& [identity, relic] : activeRelics) {
+            if (relic && relic->currentReference == a_fromRefr && GetRelicBaseFormID(*relic) == a_object->formID) {
+                referenceIdentity = identity;
                 break;
             }
         }
     }
 
-    auto relicID = (a_identity ? a_identity : GetRelicIdentity(a_actor, a_object->As<RE::TESObjectWEAP>())).value_or(0x0);
-    if (relicID == 0x0) {
-        spdlog::warn("OnPickUp: {} relic ID is not valid", a_object->GetName());
+    if (referenceIdentity && a_identity && *referenceIdentity != *a_identity)
+        spdlog::warn("OnPickUp: source reference identity {:016X} differs from hook identity {:016X}; keeping source reference identity",
+            *referenceIdentity, *a_identity);
+
+    const auto isRegisteredIdentity = [this](const std::optional<RelicIdentity>& a_identity) {
+        return a_identity && GetActiveRelic(*a_identity);
+    };
+    auto relicID = isRegisteredIdentity(referenceIdentity) ? referenceIdentity
+        : isRegisteredIdentity(a_identity) ? a_identity
+        : GetRelicIdentity(a_actor, a_object->As<RE::TESObjectWEAP>());
+    if (!isRegisteredIdentity(relicID)) {
+        spdlog::warn("OnPickUp: {} relic ID is not valid (hook {:016X}, reference {:016X})",
+            a_object->GetName(), a_identity.value_or(0x0), referenceIdentity.value_or(0x0));
         return;
     }
 
-    auto it = activeRelics.find(relicID);
-
-    auto activeRelic = it != activeRelics.end() && it->second ? it->second.get() : nullptr;
-
+    auto activeRelic = GetActiveRelic(*relicID);
     if (activeRelic) {
+        const auto uniqueID = GetRelicUniqueID(*activeRelic);
+        bool identityStored = false;
+        auto entry = ExtraDataUtil::GetInventoryEntry(a_actor, a_object);
+        const auto isTransferredList = [entry](RE::ExtraDataList* a_list) {
+            return a_list && entry && entry->extraLists
+                && std::find(entry->extraLists->begin(), entry->extraLists->end(), a_list) != entry->extraLists->end();
+        };
+        auto transferredList = isTransferredList(a_transferList) ? a_transferList : nullptr;
+        if (!transferredList && a_fromRefr && a_fromRefr->GetBaseObject() == a_object) {
+            auto sourceList = &a_fromRefr->extraList;
+            if (isTransferredList(sourceList))
+                transferredList = sourceList;
+        }
+        const auto stampTransferredList = [a_object, uniqueID](RE::ExtraDataList* a_list) {
+            const auto xUID = a_list ? a_list->GetByType<RE::ExtraUniqueID>() : nullptr;
+            if (xUID && xUID->pad16 == 6969u && !ExtraDataUtil::HasRelicIdentity(a_list, a_object->formID, uniqueID))
+                return false;
+            return ExtraDataUtil::SetRelicIdentity(a_list, a_object->formID, uniqueID);
+        };
+        if (transferredList)
+            identityStored = stampTransferredList(transferredList);
+        const bool rightEquipped = a_actor->GetEquippedObject(false) == a_object;
+        const bool leftEquipped = a_actor->GetEquippedObject(true) == a_object;
+        if (!identityStored && (rightEquipped || leftEquipped)) {
+            auto wornList = ExtraDataUtil::FindWornExtraList(a_actor, a_object, leftEquipped && !rightEquipped);
+            const auto wornUID = wornList ? wornList->GetByType<RE::ExtraUniqueID>() : nullptr;
+            if (wornList && (!wornUID || ExtraDataUtil::HasRelicIdentity(wornList, a_object->formID, uniqueID)))
+                identityStored = ExtraDataUtil::SetRelicIdentity(wornList, a_object->formID, uniqueID);
+        }
+        if (!identityStored)
+            identityStored = ExtraDataUtil::EnsureTransferInventoryIdentity(a_actor, a_object, uniqueID);
+        if (!identityStored) {
+            spdlog::warn("OnPickUp: {} instance {:04X} remains unassigned to {} because its inventory identity could not be verified; dropped reference retained",
+                a_object->GetName(), uniqueID, a_actor->GetName());
+            if (entry && entry->extraLists) {
+                for (auto* xList : *entry->extraLists) {
+                    const auto xUID = xList ? xList->GetByType<RE::ExtraUniqueID>() : nullptr;
+                    spdlog::debug("OnPickUp unresolved list {:p}: base {:08X}, UID {:04X}, marker {}, worn {}",
+                        static_cast<void*>(xList), xUID ? xUID->baseID : 0u, xUID ? xUID->uniqueID : 0u,
+                        xUID ? xUID->pad16 : 0u, ExtraDataUtil::IsWornList(xList));
+                }
+            }
+            return;
+        }
         BaseActor* activeActor = a_actor->IsPlayerRef() ? GetOrInitializePlayer() : GetOrCreateActiveActor(a_actor->GetHandle());
         if (!activeActor) {
             spdlog::error("failed to get or initialize {}", a_actor->GetName());
             return;
         }
         activeRelic->OnEquip(activeActor);
+        activeActor->TouchKnownRelic(activeRelic);
+        spdlog::debug("OnPickUp: {} identity {:016X} retained by {}", a_object->GetName(), relicID.value(), a_actor->GetName());
 
         if (auto thrownWeapon = activeRelic->As<ThrowableRelicWeapon>()) {
             thrownWeapon->ResetProjectile();
@@ -679,10 +789,67 @@ void RelicManager::OnPickUp(RE::Actor* a_actor, RE::TESBoundObject* a_object, st
     }
 }
 
-void RelicManager::OnWorldPickup(RE::Actor* a_actor, RE::TESBoundObject* a_object)
+void RelicManager::OnWorldPickup(RE::Actor* a_actor, RE::TESBoundObject* a_object, RE::TESObjectREFR* a_fromRefr, const std::uint16_t a_uniqueID)
 {
     if (!a_actor || !a_object || !a_object->IsWeapon())
         return;
+
+    if (!a_actor->IsPlayerRef()) {
+        const bool hasSourceReference = a_fromRefr && a_fromRefr->GetObjectReference() == a_object;
+        std::optional<RelicIdentity> relicID;
+        if (hasSourceReference) {
+            {
+                ReadLocker lock(activeRelicsMapLock);
+                for (const auto& [identity, relic] : activeRelics) {
+                    if (relic && relic->currentReference == a_fromRefr && GetRelicBaseFormID(*relic) == a_object->formID) {
+                        relicID = identity;
+                        break;
+                    }
+                }
+            }
+            if (!relicID)
+                relicID = GetRelicIdentityFromExtraList(a_object, &a_fromRefr->extraList);
+        }
+        if (!relicID && a_uniqueID != 0u) {
+            const auto candidate = MakeRelicIdentity(a_object->formID, a_uniqueID);
+            auto activeRelic = GetActiveRelic(candidate);
+            if (activeRelic && activeRelic->currentReference && (!a_fromRefr || activeRelic->currentReference == a_fromRefr))
+                relicID = candidate;
+        }
+
+        auto activeRelic = relicID ? GetActiveRelic(*relicID) : nullptr;
+        if (activeRelic) {
+            const auto uniqueID = GetRelicUniqueID(*activeRelic);
+            auto entry = ExtraDataUtil::GetInventoryEntry(a_actor, a_object);
+            auto sourceList = hasSourceReference ? &a_fromRefr->extraList : nullptr;
+            RE::ExtraDataList* transferList = nullptr;
+            if (entry && entry->extraLists) {
+                if (sourceList && std::find(entry->extraLists->begin(), entry->extraLists->end(), sourceList) != entry->extraLists->end())
+                    transferList = sourceList;
+                if (!transferList)
+                    transferList = ExtraDataUtil::FindExactRelicExtraList(a_actor, a_object, uniqueID);
+                if (!transferList && entry->countDelta == 1 && entry->extraLists->size() == 1u)
+                    transferList = entry->extraLists->front();
+            }
+            if (!transferList && entry && entry->countDelta == 1
+                && ExtraDataUtil::EnsureTransferInventoryIdentity(a_actor, a_object, uniqueID))
+                transferList = ExtraDataUtil::FindExactRelicExtraList(a_actor, a_object, uniqueID);
+            if (!transferList || !ExtraDataUtil::SetRelicIdentity(transferList, a_object->formID, uniqueID)) {
+                spdlog::warn("OnWorldPickup: {} instance {:04X} could not be matched to {}'s inventory list; source reference retained",
+                    a_object->GetName(), uniqueID, a_actor->GetName());
+                return;
+            }
+
+            auto wielder = activeRelic->GetWielder();
+            if (!wielder || wielder->GetActor() != a_actor)
+                OnPickUp(a_actor, a_object, 1, a_fromRefr, *relicID, transferList);
+            spdlog::debug("OnWorldPickup: {} instance {:04X} identity restored for {} from reference {:08X}",
+                a_object->GetName(), uniqueID, a_actor->GetName(), a_fromRefr ? a_fromRefr->formID : 0u);
+            return;
+        }
+        spdlog::debug("OnWorldPickup: {} has no registered relic identity for source UID {:04X}", a_object->GetName(), a_uniqueID);
+        return;
+    }
 
     const auto uniqueID = GetUniqueID(a_actor, a_object, 6969u);
     if (!uniqueID)
@@ -696,6 +863,57 @@ void RelicManager::OnWorldPickup(RE::Actor* a_actor, RE::TESBoundObject* a_objec
         spdlog::debug("OnWorldPickup: cleared dropped reference for {} after inventory identity {:016X} was restored",
             a_object->GetName(), relicID);
     }
+}
+
+void RelicManager::OnInventoryTransfer(RE::Actor* a_fromActor, RE::Actor* a_toActor, RE::TESBoundObject* a_object, const std::uint16_t a_uniqueID)
+{
+    if (!a_fromActor || !a_toActor || a_fromActor->IsPlayerRef() || !a_toActor->IsPlayerRef() || !a_object || !a_object->IsWeapon())
+        return;
+
+    std::optional<RelicIdentity> relicID;
+    if (a_uniqueID != 0u) {
+        const auto candidate = MakeRelicIdentity(a_object->formID, a_uniqueID);
+        auto relic = GetActiveRelic(candidate);
+        const auto belongsToSource = [a_fromActor](BaseActor* a_wrapper) {
+            return a_wrapper && a_wrapper->GetActorFormID() == a_fromActor->formID;
+        };
+        if (relic && (relic->currentReference || belongsToSource(relic->GetOwner()) || belongsToSource(relic->GetWielder()) || belongsToSource(relic->GetLastWielder())))
+            relicID = candidate;
+    }
+    if (!relicID)
+        relicID = FindRegisteredRelicByForm(a_fromActor, a_object);
+    if (!relicID)
+        return;
+
+    auto activeRelic = GetActiveRelic(*relicID);
+    if (!activeRelic)
+        return;
+
+    const auto uniqueID = GetRelicUniqueID(*activeRelic);
+    auto wielder = activeRelic->GetWielder();
+    if (wielder && wielder->GetActorFormID() == a_toActor->formID && !activeRelic->currentReference
+        && ExtraDataUtil::FindExactRelicExtraList(a_toActor, a_object, uniqueID))
+        return;
+
+    auto entry = ExtraDataUtil::GetInventoryEntry(a_toActor, a_object);
+    RE::ExtraDataList* transferList = nullptr;
+    if (entry && entry->extraLists) {
+        for (auto* xList : *entry->extraLists) {
+            const auto xUID = xList ? xList->GetByType<RE::ExtraUniqueID>() : nullptr;
+            if (!xUID || xUID->uniqueID != uniqueID)
+                continue;
+            if (transferList) {
+                transferList = nullptr;
+                break;
+            }
+            if (xUID->pad16 == 6969u && !ExtraDataUtil::HasRelicIdentity(xList, a_object->formID, uniqueID))
+                break;
+            transferList = xList;
+        }
+        if (transferList && !ExtraDataUtil::SetRelicIdentity(transferList, a_object->formID, uniqueID))
+            transferList = nullptr;
+    }
+    OnPickUp(a_toActor, a_object, 1, nullptr, *relicID, transferList);
 }
 
 void RelicManager::OnEquip(RE::Actor* a_actor, RE::TESBoundObject* a_object, RE::ExtraDataList* a_extraData)
@@ -1363,6 +1581,7 @@ RelicWeapon* RelicManager::RegisterInventoryWeapon(RE::Actor* a_actor, RE::TESOb
             activeActor->SetLastLeftHandRelic(existing);
             activeActor->TouchKnownRelic(existing);
         } else {
+            (void)ExtraDataUtil::EnsureInventoryIdentity(a_actor, a_weapon, static_cast<std::uint16_t>(existing->relicIdentity & 0xFFFFu));
             activeActor->TouchKnownRelic(existing);
         }
         return existing;
@@ -1426,6 +1645,7 @@ RelicWeapon* RelicManager::RegisterInventoryWeapon(RE::Actor* a_actor, RE::TESOb
         activeActor->TouchKnownRelic(registered);
         (void)ExtraDataUtil::StampWornIdentity(a_actor, a_weapon, static_cast<std::uint16_t>(newIdentity & 0xFFFFu));
     } else {
+        (void)ExtraDataUtil::EnsureInventoryIdentity(a_actor, a_weapon, static_cast<std::uint16_t>(newIdentity & 0xFFFFu));
         activeActor->TouchKnownRelic(registered);
     }
     spdlog::info("{} is registered as type {} relic for {} ({:x})", a_weapon->GetFullName(), static_cast<std::uint8_t>(a_type), a_actor->GetName(), newIdentity);
@@ -1449,29 +1669,44 @@ RelicWeapon* RelicManager::RegisterActorWeapon(RE::Actor* a_actor, const RelicTy
     if (!weapon || weapon->formID == 0x0 || !weapon->IsMelee())
         return nullptr;
 
-    auto relicType = a_type;
-    if (const auto assignment = Config::GetWeaponAssignment(a_actor->formID, weapon->formID))
-        relicType = static_cast<RelicType>(*assignment);
-    if (static_cast<std::uint8_t>(relicType) > static_cast<std::uint8_t>(RelicType::kTrident))
-        relicType = a_type;
+    const auto assignment = Config::GetWeaponAssignment(a_actor->formID, weapon->formID);
+    const bool hasAssignment = assignment && *assignment <= static_cast<std::uint8_t>(RelicType::kTrident);
+    auto relicType = hasAssignment ? static_cast<RelicType>(*assignment) : a_type;
 
-    const auto changes = relicType != RelicType::kNone && a_actor->Is3DLoaded() ? a_actor->GetInventoryChanges() : nullptr;
-
-    RelicWeapon* existing = activeActor->GetRightHandRelic();
-    if (!existing || existing->weap != weapon) {
+    RelicWeapon* existing = nullptr;
+    const auto wornList = ExtraDataUtil::FindWornExtraList(a_actor, weapon, false);
+    if (wornList) {
+        if (const auto identity = GetRelicIdentity(a_actor, weapon, wornList)) {
+            const auto it = activeRelics.find(*identity);
+            existing = it != activeRelics.end() && it->second ? it->second.get() : nullptr;
+        }
+    }
+    if (!existing) {
         if (const auto identity = GetRelicIdentity(a_actor, weapon)) {
             const auto it = activeRelics.find(*identity);
             existing = it != activeRelics.end() && it->second ? it->second.get() : nullptr;
         }
     }
-    if (existing && existing->weap != weapon)
-        existing = nullptr;
+    if (!existing) {
+        auto rightHandRelic = activeActor->GetRightHandRelic();
+        const auto wornUID = wornList ? wornList->GetByType<RE::ExtraUniqueID>() : nullptr;
+        const auto rightHandUniqueID = rightHandRelic ? static_cast<std::uint16_t>(rightHandRelic->relicIdentity & 0xFFFFu) : 0u;
+        if (rightHandRelic && rightHandRelic->weap == weapon
+            && (!wornUID || ExtraDataUtil::HasRelicIdentity(wornList, weapon->formID, rightHandUniqueID)))
+            existing = rightHandRelic;
+    }
+
+    if (existing && !hasAssignment)
+        relicType = existing->GetType();
+
+    const auto changes = relicType != RelicType::kNone && a_actor->Is3DLoaded() ? a_actor->GetInventoryChanges() : nullptr;
 
     RelicIdentity identity = 0x0;
     if (existing && existing->GetType() == relicType) {
         existing->SetOwner(activeActor);
         existing->OnEquip(activeActor);
         activeActor->OnEquip(existing);
+        (void)ExtraDataUtil::StampWornIdentity(a_actor, weapon, static_cast<std::uint16_t>(existing->relicIdentity & 0xFFFFu));
         return existing;
     }
     if (relicType != RelicType::kNone && !changes)
@@ -1531,6 +1766,7 @@ RelicWeapon* RelicManager::RegisterActorWeapon(RE::Actor* a_actor, const RelicTy
     registered->SetOwner(activeActor);
     registered->OnEquip(activeActor);
     activeActor->OnEquip(registered);
+    (void)ExtraDataUtil::StampWornIdentity(a_actor, weapon, static_cast<std::uint16_t>(identity & 0xFFFFu));
     spdlog::info("[NPCAI] {} is registered as type {} relic for {} ({:x})", weapon->GetFullName(), static_cast<std::uint8_t>(relicType), actorName, identity);
     return registered;
 }

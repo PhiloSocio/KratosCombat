@@ -26,6 +26,9 @@ public:
     static inline std::string ThrowEndEvent         = "ThrowAttackEnd";
     //Homing mechanic: The homing projectile will turn around the player and hit all combat targets
     static inline float HProjectileTargetRange      = 1800.f;       //  cm
+    static inline float HostileRelicImpactTime      = 1.f;          //  s
+    static inline float NearHostileRelicRange       = 200.f;        //  cm
+    static inline float NPCIncomingCatchChanceMultiplier = 1.f;
     static inline float HProjectileSpeed            = 2000.f;       //  cm/s
     static inline uint32_t HProjectileLoopCount     = 2u;           //  how many times it will hit each combat target.
     static inline bool ReturnHProjectileAfterLoops  = true;
@@ -220,12 +223,12 @@ public:
     static inline float NPCArrivalTimeout = 10.f;
     static inline float NPCCatchGrace = 1.f;
     static inline float NPCCatchSettle = 1.f;
-    static inline uint32_t NPCMaxRecallAttempts = 2u;
+    static inline uint32_t NPCMaxRecallAttempts = 3u;
     static inline uint32_t NPCMaxUnequipAttempts = 3u;
     static inline float NPCRelicBlockDuration = 30.f;
     static inline float NPCSearchDelay = 0.8f;
     static inline float NPCSearchInterval = 5.f;
-    static inline float NPCSweepInterval = 15.f;
+    static inline float NPCSweepInterval = 12.f;
 
     static inline bool  DebugModeOpen       = true;
 

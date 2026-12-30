@@ -287,6 +287,28 @@ namespace ExtraDataUtil //  huge thanks to D7ry
             return xUniqueID->uniqueID;
         return std::nullopt;
     }
+    [[nodiscard]] inline static bool HasRelicIdentity(RE::ExtraDataList* a_xList, const RE::FormID a_baseFormID, const std::uint16_t a_uniqueID)
+    {
+        const auto xUniqueID = a_xList ? a_xList->GetByType<RE::ExtraUniqueID>() : nullptr;
+        return xUniqueID && xUniqueID->baseID == a_baseFormID && xUniqueID->uniqueID == a_uniqueID;
+    }
+    [[nodiscard]] inline static RE::ExtraDataList* FindExactRelicExtraList(RE::TESObjectREFR* a_container, RE::TESBoundObject* a_object, const std::uint16_t a_uniqueID)
+    {
+        if (!a_container || !a_object || a_uniqueID == 0u)
+            return nullptr;
+        auto entry = GetInventoryEntry(a_container, a_object);
+        if (!entry || !entry->extraLists)
+            return nullptr;
+        RE::ExtraDataList* result = nullptr;
+        for (auto* xList : *entry->extraLists) {
+            if (!HasRelicIdentity(xList, a_object->formID, a_uniqueID))
+                continue;
+            if (result)
+                return nullptr;
+            result = xList;
+        }
+        return result;
+    }
     [[nodiscard]] inline static bool SetRelicIdentity(RE::ExtraDataList* a_xList, const RE::FormID a_baseFormID, const std::uint16_t a_uniqueID)
     {
         if (!a_xList || a_baseFormID == 0 || a_uniqueID == 0)
@@ -326,40 +348,103 @@ namespace ExtraDataUtil //  huge thanks to D7ry
         }
         return fallback;
     }
-    [[nodiscard]] inline static RE::ExtraDataList* FindTransferExtraList(RE::TESObjectREFR* a_container, RE::TESBoundObject* a_object, const std::uint16_t a_preferredUniqueID = 0u)
+    [[nodiscard]] inline static RE::ExtraDataList* FindTransferExtraList(RE::TESObjectREFR* a_container, RE::TESBoundObject* a_object, const std::uint16_t a_preferredUniqueID)
     {
+        if (!a_container || !a_object || a_preferredUniqueID == 0u)
+            return nullptr;
         auto entry = GetInventoryEntry(a_container, a_object);
         if (!entry || !entry->extraLists) return nullptr;
 
-        RE::ExtraDataList* stampedList = nullptr;
+        RE::ExtraDataList* identityList = nullptr;
         RE::ExtraDataList* plainList = nullptr;
-        std::uint32_t stampedCount = 0u;
+        std::uint32_t identityCount = 0u;
         std::uint32_t plainCount = 0u;
         bool hasWornList = false;
+        bool hasOtherUniqueID = false;
 
         for (auto* xList : *entry->extraLists) {
             if (!xList) continue;
-            if (IsWornList(xList))
-                hasWornList = true;
-            if (auto uniqueID = GetUniqueIDFromExtraList(xList, std::nullopt)) {
-                if (a_preferredUniqueID != 0u && *uniqueID == a_preferredUniqueID) {
-                    stampedList = xList;
-                    ++stampedCount;
-                } else if (a_preferredUniqueID == 0u && GetUniqueIDFromExtraList(xList)) {
-                    stampedList = xList;
-                    ++stampedCount;
-                }
-            } else if (!IsWornList(xList) && !xList->HasType<RE::ExtraUniqueID>()) {
+            const bool isWorn = IsWornList(xList);
+            hasWornList = hasWornList || isWorn;
+            const auto xUID = xList->GetByType<RE::ExtraUniqueID>();
+            if (HasRelicIdentity(xList, a_object->formID, a_preferredUniqueID)) {
+                identityList = xList;
+                ++identityCount;
+            } else if (xUID) {
+                hasOtherUniqueID = true;
+            } else if (!isWorn) {
                 plainList = xList;
                 ++plainCount;
             }
         }
-        if (stampedCount > 1u)
+        if (identityCount > 1u)
             return nullptr;
-        if (stampedCount == 1u)
-            return stampedList;
-        return hasWornList || plainCount != 1u ? nullptr : plainList;
+        if (identityCount == 1u)
+            return identityList;
+        return hasWornList || hasOtherUniqueID || plainCount != 1u ? nullptr : plainList;
     }
+    using InventoryExtraListSnapshot = std::vector<RE::ExtraDataList*>;
+
+    [[nodiscard]] inline static InventoryExtraListSnapshot GetInventoryExtraListSnapshot(RE::TESObjectREFR* a_container, RE::TESBoundObject* a_object)
+    {
+        InventoryExtraListSnapshot snapshot;
+        auto entry = GetInventoryEntry(a_container, a_object);
+        if (entry && entry->extraLists) {
+            snapshot.reserve(entry->extraLists->size());
+            for (auto* xList : *entry->extraLists)
+                if (xList)
+                    snapshot.emplace_back(xList);
+        }
+        return snapshot;
+    }
+
+    [[nodiscard]] inline static RE::ExtraDataList* FindTransferredExtraList(RE::TESObjectREFR* a_container, RE::TESBoundObject* a_object, RE::ExtraDataList* a_sourceList, const InventoryExtraListSnapshot& a_previousLists, const std::uint16_t a_uniqueID)
+    {
+        if (!a_container || !a_object || a_uniqueID == 0u)
+            return nullptr;
+        auto entry = GetInventoryEntry(a_container, a_object);
+        if (!entry || !entry->extraLists)
+            return nullptr;
+
+        if (a_sourceList && std::find(entry->extraLists->begin(), entry->extraLists->end(), a_sourceList) != entry->extraLists->end())
+            return SetRelicIdentity(a_sourceList, a_object->formID, a_uniqueID) ? a_sourceList : nullptr;
+
+        RE::ExtraDataList* exactList = nullptr;
+        RE::ExtraDataList* uidList = nullptr;
+        RE::ExtraDataList* newList = nullptr;
+        std::uint32_t exactCount = 0u;
+        std::uint32_t uidCount = 0u;
+        std::uint32_t newListCount = 0u;
+        for (auto* xList : *entry->extraLists) {
+            if (!xList || std::find(a_previousLists.begin(), a_previousLists.end(), xList) != a_previousLists.end() || IsWornList(xList))
+                continue;
+            if (HasRelicIdentity(xList, a_object->formID, a_uniqueID)) {
+                exactList = xList;
+                ++exactCount;
+                continue;
+            }
+            const auto xUID = xList->GetByType<RE::ExtraUniqueID>();
+            if (xUID && xUID->pad16 == 6969u)
+                continue;
+            if (xUID && xUID->uniqueID == a_uniqueID) {
+                uidList = xList;
+                ++uidCount;
+            } else {
+                newList = xList;
+                ++newListCount;
+            }
+        }
+        if (exactCount == 1u)
+            return exactList;
+        if (exactCount > 1u || uidCount > 1u)
+            return nullptr;
+        if (uidCount == 1u)
+            return SetRelicIdentity(uidList, a_object->formID, a_uniqueID) ? uidList : nullptr;
+        if (newListCount != 1u)
+            return nullptr;
+        return SetRelicIdentity(newList, a_object->formID, a_uniqueID) ? newList : nullptr;
+    }
+
     inline static void StripWornData(RE::ExtraDataList* a_xList)
     {
         if (!a_xList) return;
@@ -452,71 +537,19 @@ namespace ExtraDataUtil //  huge thanks to D7ry
     }
     inline static bool EnsureInventoryIdentity(RE::TESObjectREFR* a_container, RE::TESBoundObject* a_object, const std::uint16_t a_uniqueID)
     {
-        if (!a_container || !a_object || a_object->formID == 0x0 || a_uniqueID == 0u) return false;
-
-        auto entry = GetInventoryEntry(a_container, a_object);
-        if (!entry) return false;
-
-        RE::ExtraDataList* staleList = nullptr;
-        RE::ExtraDataList* plainList = nullptr;
-        std::uint32_t nonWornCount = 0u;
-        bool hasWornList = false;
-
-        if (entry->extraLists) {
-            for (auto* xList : *entry->extraLists) {
-                if (!xList)
-                    continue;
-                if (auto uniqueID = GetUniqueIDFromExtraList(xList); uniqueID && *uniqueID == a_uniqueID)
-                    return true;
-                if (IsWornList(xList)) {
-                    hasWornList = true;
-                    continue;
-                }
-
-                ++nonWornCount;
-                if (auto xUID = xList->GetByType<RE::ExtraUniqueID>()) {
-                    if (xUID->pad16 == 6969u && !staleList)
-                        staleList = xList;
-                } else if (!plainList) {
-                    plainList = xList;
-                }
-            }
-        }
-
-        if (entry->countDelta != 1 || hasWornList) return false;
-
-        if (nonWornCount == 1u) {
-            auto target = staleList ? staleList : plainList;
-            if (target)
-                return SetRelicIdentity(target, a_object->formID, a_uniqueID);
-        } else if (nonWornCount != 0u) {
-            return false;
-        }
-
-        if (entry->extraLists && !entry->extraLists->empty())
-            return false;
-
-        auto identityList = CreateExtraDataList();
-        if (!identityList || !SetRelicIdentity(identityList, a_object->formID, a_uniqueID)) {
-            FreeExtraDataList(identityList);
-            return false;
-        }
-        entry->AddExtraList(identityList);
-        return true;
-    }
-    inline static bool EnsureTransferInventoryIdentity(RE::TESObjectREFR* a_container, RE::TESBoundObject* a_object, const std::uint16_t a_uniqueID)
-    {
         if (!a_container || !a_object || a_object->formID == 0x0 || a_uniqueID == 0u)
             return false;
 
         auto entry = GetInventoryEntry(a_container, a_object);
-        if (!entry || entry->countDelta != 1)
+        if (!entry)
             return false;
 
-        RE::ExtraDataList* exactList = nullptr;
+        RE::ExtraDataList* identityList = nullptr;
         RE::ExtraDataList* onlyList = nullptr;
         std::uint32_t listCount = 0u;
-        std::uint32_t exactCount = 0u;
+        std::uint32_t identityCount = 0u;
+        bool hasWornList = false;
+        bool hasConflictingMarkedIdentity = false;
 
         if (entry->extraLists) {
             for (auto* xList : *entry->extraLists) {
@@ -524,33 +557,40 @@ namespace ExtraDataUtil //  huge thanks to D7ry
                     continue;
                 onlyList = xList;
                 ++listCount;
-                if (GetUniqueIDFromExtraList(xList, std::nullopt) == a_uniqueID) {
-                    exactList = xList;
-                    ++exactCount;
+                hasWornList = hasWornList || IsWornList(xList);
+                if (auto xUID = xList->GetByType<RE::ExtraUniqueID>()) {
+                    if (HasRelicIdentity(xList, a_object->formID, a_uniqueID)) {
+                        identityList = xList;
+                        ++identityCount;
+                    } else if (xUID->pad16 == 6969u) {
+                        hasConflictingMarkedIdentity = true;
+                    }
                 }
             }
         }
 
-        if (exactCount > 1u)
+        if (identityCount > 1u)
             return false;
-        if (exactCount == 1u) {
-            StripWornData(exactList);
-            return SetRelicIdentity(exactList, a_object->formID, a_uniqueID);
-        }
-        if (listCount == 1u) {
-            StripWornData(onlyList);
+        if (identityCount == 1u)
+            return SetRelicIdentity(identityList, a_object->formID, a_uniqueID);
+        if (entry->countDelta != 1 || hasWornList || hasConflictingMarkedIdentity)
+            return false;
+        if (listCount == 1u)
             return SetRelicIdentity(onlyList, a_object->formID, a_uniqueID);
-        }
         if (listCount != 0u)
             return false;
 
-        auto identityList = CreateExtraDataList();
-        if (!identityList || !SetRelicIdentity(identityList, a_object->formID, a_uniqueID)) {
-            FreeExtraDataList(identityList);
+        auto identityListNew = CreateExtraDataList();
+        if (!identityListNew || !SetRelicIdentity(identityListNew, a_object->formID, a_uniqueID)) {
+            FreeExtraDataList(identityListNew);
             return false;
         }
-        entry->AddExtraList(identityList);
+        entry->AddExtraList(identityListNew);
         return true;
+    }
+    inline static bool EnsureTransferInventoryIdentity(RE::TESObjectREFR* a_container, RE::TESBoundObject* a_object, const std::uint16_t a_uniqueID)
+    {
+        return EnsureInventoryIdentity(a_container, a_object, a_uniqueID);
     }
 
 /*
@@ -754,8 +794,8 @@ namespace ExtraDataUtil //  huge thanks to D7ry
         if (!a_actor || !a_object || a_uniqueID == 0u) return false;
         auto wornList = FindWornExtraList(a_actor, a_object, false);
         if (!wornList) return false;
-        if (auto uniqueID = GetUniqueIDFromExtraList(wornList); uniqueID && *uniqueID == a_uniqueID)
-            return true;
+        if (auto xUID = wornList->GetByType<RE::ExtraUniqueID>(); xUID && xUID->pad16 == 6969u)
+            return xUID->baseID == a_object->formID && xUID->uniqueID == a_uniqueID;
         return SetRelicIdentity(wornList, a_object->formID, a_uniqueID);
     }
     inline void TransferExtraDataList(RE::ExtraDataList* a_source, RE::ExtraDataList* a_destination)

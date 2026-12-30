@@ -84,7 +84,7 @@ private:
     [[nodiscard]] bool IsCombatActive() const;
     [[nodiscard]] bool ComputeAim(const RE::NiPoint3& a_origin, float& a_pitch, float& a_yaw) const;
     void SweepRelics();
-    [[nodiscard]] std::uint64_t FindRecallCandidate() const;
+    [[nodiscard]] std::uint64_t FindRecallCandidate(const bool a_incomingOnly = false) const;
     void StartCall(const std::uint64_t a_relicIdentity);
     void UnequipHeldRelic();
     void IssueCall();
@@ -122,6 +122,7 @@ private:
     float aimRestoreDeadline = 0.f;
     float nextAimTime = 0.f;
     float nextSearchTime = 0.f;
+    float nextIncomingSearchTime = 0.f;
     bool aimRestorePending = false;
     bool powerThrow = false;
     bool throwPressed = false;

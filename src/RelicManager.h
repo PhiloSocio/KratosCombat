@@ -31,8 +31,8 @@ public:
     [[nodiscard]] std::optional<RelicIdentity> GetOrCreateEquippedRelicIdentity(RE::Actor* a_actor, const bool a_isLeft = false);
     [[nodiscard]] RelicType GetRelicType(RE::Actor* a_actor, RE::TESBoundObject* a_weapon);
     [[nodiscard]] RelicWeapon* GetActiveRelic(RelicIdentity a_identity);
-    [[nodiscard]] std::vector<RelicWeapon*> GetNearbyCallableRelics(RE::Actor* a_actor, const float a_radius);
 
+    [[nodiscard]] std::vector<RelicWeapon*> GetNearbyCallableRelics(RE::Actor* a_actor, const float a_radius, const float a_projectileRadius, const bool a_projectilesOnly = false);
     [[nodiscard]] std::vector<NearbyNPC> GetNearbyNPCs(const float a_radius);
     [[nodiscard]] std::uint32_t GetNPCAbilities(const RE::ActorHandle& a_handle);
     bool SetNPCAbilities(const RE::ActorHandle& a_handle, const std::uint32_t a_abilities);
@@ -48,8 +48,9 @@ public:
     std::optional<RelicIdentity> ResolveDroppedRelicIdentity(RE::TESBoundObject* a_object, RE::TESObjectREFR* a_droppedReference, RE::Actor* a_actor, const bool a_isPlayerDrop);
     RE::TESObjectREFR* FindDroppedReference(RE::Actor* a_actor, RE::TESBoundObject* a_object, const RelicIdentity a_identity, const bool a_isPlayerDrop);
     void OnDrop(RE::Actor* a_actor, const RE::TESBoundObject* a_object, RE::TESObjectREFR* a_droppedReference, const bool a_isPlayerDrop, const std::uint8_t a_attempt = 0u);
-    void OnPickUp(RE::Actor* a_actor, RE::TESBoundObject* a_object, std::int32_t a_count, RE::TESObjectREFR* a_fromRefr, std::optional<RelicIdentity> a_identity = std::nullopt);
-    void OnWorldPickup(RE::Actor* a_actor, RE::TESBoundObject* a_object);
+    void OnPickUp(RE::Actor* a_actor, RE::TESBoundObject* a_object, std::int32_t a_count, RE::TESObjectREFR* a_fromRefr, std::optional<RelicIdentity> a_identity = std::nullopt, RE::ExtraDataList* a_transferList = nullptr);
+    void OnWorldPickup(RE::Actor* a_actor, RE::TESBoundObject* a_object, RE::TESObjectREFR* a_fromRefr = nullptr, std::uint16_t a_uniqueID = 0u);
+    void OnInventoryTransfer(RE::Actor* a_fromActor, RE::Actor* a_toActor, RE::TESBoundObject* a_object, std::uint16_t a_uniqueID);
     void OnEquip(RE::Actor* a_actor, RE::TESBoundObject* a_object, RE::ExtraDataList* a_extraData);
     void OnUnequip(RE::Actor* a_actor, RE::TESBoundObject* a_object, const RE::BGSEquipSlot* a_slotToReplace, RE::ExtraDataList* a_extraList);
     void BeforeDamage(RE::Actor* a_target, RE::HitData& a_this);

@@ -898,13 +898,27 @@ void NPCHook::AddObjectToContainer(RE::Actor* a_this, RE::TESBoundObject* a_obje
 {
     spdlog::warn("{} {} picked up by {}", a_object->GetName(), a_object->formID, a_this->GetName());
 #ifdef KRATOS_COMBAT_3
+    auto manager = RelicManager::GetSingleton();
+    const bool isWeapon = a_object && a_object->IsWeapon();
     std::optional<RelicManager::RelicIdentity> pickedIdentity = std::nullopt;
-    if (a_extraList && a_object && a_object->IsWeapon())
-        pickedIdentity = RelicManager::GetSingleton()->GetRelicIdentityFromExtraList(a_object, a_extraList);
+    if (isWeapon && a_fromRefr && a_fromRefr->GetBaseObject() == a_object) {
+        auto identity = manager->GetRelicIdentityFromExtraList(a_object, &a_fromRefr->extraList);
+        if (identity && manager->GetActiveRelic(*identity))
+            pickedIdentity = identity;
+    }
+    if (!pickedIdentity && isWeapon && a_extraList) {
+        auto identity = manager->GetRelicIdentityFromExtraList(a_object, a_extraList);
+        if (identity && manager->GetActiveRelic(*identity))
+            pickedIdentity = identity;
+    }
+    const auto previousLists = pickedIdentity ? ExtraDataUtil::GetInventoryExtraListSnapshot(a_this, a_object) : ExtraDataUtil::InventoryExtraListSnapshot{};
 #endif
     _AddObjectToContainer(a_this, a_object, a_extraList, a_count, a_fromRefr);
 #ifdef KRATOS_COMBAT_3
-    RelicManager::GetSingleton()->OnPickUp(a_this, a_object, a_count, a_fromRefr, pickedIdentity);
+    RE::ExtraDataList* transferredList = nullptr;
+    if (pickedIdentity)
+        transferredList = ExtraDataUtil::FindTransferredExtraList(a_this, a_object, a_extraList, previousLists, static_cast<std::uint16_t>(*pickedIdentity & 0xFFFFu));
+    manager->OnPickUp(a_this, a_object, a_count, a_fromRefr, pickedIdentity, transferredList ? transferredList : a_extraList);
 #endif
 }
 

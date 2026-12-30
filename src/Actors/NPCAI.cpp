@@ -20,6 +20,14 @@ namespace
         return AsyncUtil::GameTime::GetEngineTime();
     }
 
+    [[nodiscard]] bool HasLineOfSight(RE::Actor* a_actor, RE::Actor* a_target) noexcept
+    {
+        if (!a_actor || !a_target || a_target->IsDead())
+            return false;
+        bool losState = false;
+        return a_actor->HasLineOfSight(a_target, losState);
+    }
+
     [[nodiscard]] float RandomRange(const float a_min, const float a_max) noexcept
     {
         return MathUtil::Algebra::GenerateRandomFloat(a_min, a_max);
@@ -413,7 +421,7 @@ void NPCAI::UpdateCombatMovement()
     const auto eventSource = ObjectUtil::Actor::GetAnimationEventSource(actor);
     const auto player = Config::NPCMayhemMode ? RE::PlayerCharacter::GetSingleton() : nullptr;
     const bool canMaintainThrowingDistance = GetEquippedThrowableRelic()
-        || (trackedRelicID != 0u && (state == State::kThrown || state == State::kCalling || state == State::kCatching));
+        || (parent.GetCapabilityAs<Thrower>() && trackedRelicID != 0u && (state == State::kThrown || state == State::kCalling || state == State::kCatching));
     const bool shouldEnable = canMaintainThrowingDistance && (actor->IsInCombat() || (player && player->IsInCombat())) && !actor->IsDead();
     if (!shouldEnable) {
         if (combatMovementAttempted) {
@@ -524,7 +532,8 @@ void NPCAI::ThinkPositioning()
 void NPCAI::ThinkAiming()
 {
     float distance = 0.f;
-    if (!IsTrackedRelicInHand() || !HasBackupWeapon() || !IsCombatActive()
+    const auto relic = GetTrackedRelic();
+    if (!IsTrackedRelicInHand() || !relic || (!relic->IsCountless() && !HasBackupWeapon()) || !IsCombatActive()
         || (!Config::NPCMayhemMode && parent.IsInRage())
         || !ValidateCachedTarget(true, distance)) {
         nextAimTime = GetTime() + GetReaimDelay();
@@ -543,7 +552,8 @@ void NPCAI::ThinkThrowing()
         return;
     }
 
-    if (!HasBackupWeapon()) {
+    const auto relic = GetTrackedRelic();
+    if (!relic || (!relic->IsCountless() && !HasBackupWeapon())) {
         nextAimTime = GetTime() + GetReaimDelay();
         ChangeState(State::kPositioning);
         return;
@@ -713,7 +723,11 @@ void NPCAI::ThinkCalling()
     if (now < callTime)
         return;
 
-    if (!relic->IsOutsideInventory()) {
+    const auto wielder = relic->GetWielder();
+    const auto carrier = relic->GetCarrier();
+    const bool ownInventoryRelic = IsCombatActive() && relic->GetOwner() == &parent && !wielder;
+    const bool heldByAnother = (wielder && wielder != &parent) || (carrier && carrier != &parent);
+    if (!relic->IsOutsideInventory() && !ownInventoryRelic && !heldByAnother) {
         ChangeState(State::kIdle);
         return;
     }
@@ -762,7 +776,7 @@ void NPCAI::ThinkCatching()
             return false;
 
         const auto distance = actor->GetPosition().GetDistance(player->GetPosition());
-        if (distance > GetMaxTargetDistance())
+        if (distance > GetMaxTargetDistance() || !HasLineOfSight(actor, player))
             return false;
 
         targetHandle = player->GetHandle();
@@ -789,7 +803,7 @@ void NPCAI::ThinkCatching()
             continue;
 
         const float distance = selfPosition.GetDistance(target->GetPosition());
-        if (distance <= GetMaxTargetDistance() && distance < nearestDistance) {
+        if (distance <= GetMaxTargetDistance() && distance < nearestDistance && HasLineOfSight(actor, target)) {
             nearestDistance = distance;
             nearest = handle;
         }
@@ -809,7 +823,7 @@ void NPCAI::ThinkCatching()
 
     const auto actor = parent.GetActor();
     const auto target = GetTargetActor();
-    if (!actor || !target || target == actor || target->IsDead())
+    if (!actor || !target || target == actor || target->IsDead() || !HasLineOfSight(actor, target))
         return false;
 
     a_distance = actor->GetPosition().GetDistance(target->GetPosition());
@@ -823,17 +837,14 @@ void NPCAI::ThinkCatching()
         return false;
 
     const auto equippedObject = actor->GetEquippedObject(false);
-    const auto equippedWeapon = equippedObject ? equippedObject->As<RE::TESObjectWEAP>() : nullptr;
     const auto inventory = actor->GetInventory([](RE::TESBoundObject& a_object) {
-        const auto weapon = a_object.As<RE::TESObjectWEAP>();
-        return weapon && weapon->IsMelee();
+        return a_object.As<RE::TESObjectWEAP>() || a_object.As<RE::TESAmmo>();
     });
 
     for (const auto& [object, entry] : inventory) {
-        const auto weapon = object ? object->As<RE::TESObjectWEAP>() : nullptr;
-        if (!weapon || !weapon->IsMelee() || entry.first <= 0)
+        if (entry.first <= 0)
             continue;
-        if (weapon != equippedWeapon || entry.first > 1)
+        if (object != equippedObject || entry.first > 1)
             return true;
     }
     return false;
@@ -842,9 +853,10 @@ void NPCAI::ThinkCatching()
 [[nodiscard]] RelicWeapon* NPCAI::GetEquippedThrowableRelic() const
 {
     const auto relic = parent.GetRightHandRelic();
-    if (!relic || !relic->HasAbility(RelicAbility::kCallable) || !HasBackupWeapon())
+    const auto throwable = relic ? relic->As<ThrowableRelicWeapon>() : nullptr;
+    if (!parent.GetCapabilityAs<Thrower>() || !throwable || !relic->HasAbility(RelicAbility::kCallable) || (!throwable->IsCountless() && !HasBackupWeapon()))
         return nullptr;
-    return relic->As<ThrowableRelicWeapon>() ? relic : nullptr;
+    return relic;
 }
 
 [[nodiscard]] ThrowableRelicWeapon* NPCAI::GetTrackedRelic() const
@@ -1018,53 +1030,96 @@ void NPCAI::ForgetCallFailures(const std::uint64_t a_relicIdentity)
     });
 }
 
-[[nodiscard]] std::uint64_t NPCAI::FindRecallCandidate() const
+[[nodiscard]] std::uint64_t NPCAI::FindRecallCandidate(const bool a_incomingOnly) const
 {
     std::uint64_t candidate = 0u;
-    std::uint8_t candidateFailures = Config::NPCMaxRecallAttempts;
     const auto now = GetTime();
-    const auto& knownRelics = parent.GetKnownRelics();
-    for (auto it = knownRelics.rbegin(); it != knownRelics.rend(); ++it) {
-        if (state == State::kThrown && *it == trackedRelicID)
+    const bool inCombat = IsCombatActive();
+    const auto caller = parent.GetCapabilityAs<Caller>();
+    const auto actor = parent.GetActor();
+    if (!caller || !actor)
+        return 0u;
+
+    std::vector<RelicWeapon*> options;
+    if (a_incomingOnly) {
+        options = caller->FindCallableRelics(false, FLT_MAX, true, false, true);
+    } else {
+        const auto manager = RelicManager::GetSingleton();
+        const auto& knownRelics = parent.GetKnownRelics();
+        const bool hasInventoryRelic = std::any_of(knownRelics.begin(), knownRelics.end(), [&](const auto identity) {
+            const auto relic = manager->GetActiveRelic(identity);
+            if (!relic || (relic->GetWielder() && relic->GetWielder() != &parent))
+                return false;
+            if (const auto throwable = relic->As<ThrowableRelicWeapon>(); throwable && throwable->IsOutsideInventory())
+                return false;
+            if (relic->GetWielder() == &parent)
+                return true;
+            const auto entry = ExtraDataUtil::GetInventoryEntry(actor, relic->weap);
+            if (!entry || !entry->extraLists)
+                return false;
+            const auto uniqueID = static_cast<std::uint16_t>(identity & 0xFFFFu);
+            return std::any_of(entry->extraLists->begin(), entry->extraLists->end(), [relic, uniqueID](auto* xList) {
+                return ExtraDataUtil::HasRelicIdentity(xList, relic->weap->formID, uniqueID);
+            });
+        });
+        options = caller->FindCallableRelics(!inCombat, inCombat ? Config::HProjectileTargetRange : FLT_MAX, true, hasInventoryRelic, false, true);
+    }
+    if (!a_incomingOnly || !options.empty())
+        spdlog::debug("[NPCAI] {} scans {} {} relics", actor->GetName(), options.size(), a_incomingOnly ? "incoming hostile" : "callable");
+    for (auto relic : options) {
+        if (!relic || (state == State::kThrown && relic->relicIdentity == trackedRelicID))
             continue;
 
-        const auto relic = RelicManager::GetSingleton()->GetActiveRelic(*it);
         const auto wielder = relic ? relic->GetWielder() : nullptr;
         if (!relic || !relic->HasAbility(RelicAbility::kCallable) || wielder == &parent || (!wielder && relic->IsEquipped()))
             continue;
         const auto smartRelic = relic->As<SmartRelicWeapon>();
-        if (!smartRelic || (relic->GetOwner() != &parent && relic->GetLastWielder() != &parent))
+        if (!smartRelic)
             continue;
 
         const auto runtime = smartRelic->GetLastThrownSmartWeapon();
         if (runtime && runtime->IsArriving())
             continue;
 
-        std::uint8_t failures = 0u;
-        const auto record = std::find_if(callRecords.begin(), callRecords.end(), [it](const CallRecord& a_record) {
-            return a_record.relicIdentity == *it;
+        const auto record = std::find_if(callRecords.begin(), callRecords.end(), [relic](const CallRecord& a_record) {
+            return a_record.relicIdentity == relic->relicIdentity;
         });
-        if (record != callRecords.end()) {
-            if (now < record->blockedUntil)
-                continue;
-            failures = record->failures;
+        if (!a_incomingOnly && record != callRecords.end() && now < record->blockedUntil)
+            continue;
+        candidate = relic->relicIdentity;
+        break;
+    }
+    if (candidate) {
+        if (const auto relic = RelicManager::GetSingleton()->GetActiveRelic(candidate)) {
+            const auto wielder = relic->GetWielder();
+            const auto wielderActor = wielder && wielder->IsValid() ? wielder->GetActor() : nullptr;
+            spdlog::debug("[NPCAI] {} selected {} ({:016X}) for recall from {}", actor->GetName(), relic->weap->GetFullName(), candidate,
+                wielderActor ? wielderActor->GetName() : "world/inventory");
         }
-
-        if (failures < candidateFailures && ((wielder && wielder != &parent) || smartRelic->IsOutsideInventory())) {
-            candidate = *it;
-            candidateFailures = failures;
-        }
+    } else {
+        spdlog::debug("[NPCAI] {} found no eligible {} relics", actor->GetName(), inCombat ? "callable" : "stolen");
     }
     return candidate;
 }
 
 void NPCAI::SweepRelics()
 {
-    if (state != State::kIdle && state != State::kPositioning && state != State::kAiming)
+    if (state != State::kIdle && state != State::kPositioning && state != State::kAiming && state != State::kSearching && state != State::kThrown)
         return;
 
     const auto now = GetTime();
-    if (now < nextSearchTime || parent.IsInRage())
+    if (parent.IsInRage())
+        return;
+
+    if (IsCombatActive() && now >= nextIncomingSearchTime) {
+        nextIncomingSearchTime = now + GetIdleThinkInterval();
+        if (const auto candidate = FindRecallCandidate(true)) {
+            StartCall(candidate);
+            return;
+        }
+    }
+
+    if (state == State::kThrown || state == State::kSearching || now < nextSearchTime)
         return;
     nextSearchTime = now + GetSearchInterval(IsCombatActive());
 
@@ -1086,6 +1141,7 @@ void NPCAI::Reset()
     ReleaseCallButton();
     targetHandle.reset();
     trackedRelicID = 0u;
+    nextIncomingSearchTime = 0.f;
 }
 
 void NPCAI::ScheduleThink(const float a_delay)
