@@ -67,6 +67,10 @@ void MessageHandler(SKSE::MessagingInterface::Message* a_msg)
         Papyrus::Register();
         if (UpdateConfig() && Assets::GetSingleton()->Initialize())
             InstallHooks();
+
+        if (!Config::CheckForms()) spdlog::warn("can't get important magic effects! Check the esp files!");
+        else if (RegisterEvents()) Papyrus::eventsRegistered = true;
+
         break;
     case SKSE::MessagingInterface::kPostLoad:
         if (APIs::Request())
