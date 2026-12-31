@@ -3,6 +3,7 @@
 #include "Types.h"
 
 class BaseActor;
+class RelicWeapon;
 
 class ActorCapability
 {
@@ -14,6 +15,7 @@ public:
 
     virtual void Update(float a_delta) {}
     virtual void HandleAction(const ActionType a_action) {}
+    virtual void ForgetRelic(const RelicWeapon* a_relic) {}
 
     [[nodiscard]] virtual ActorType GetType() const = 0;
     [[nodiscard]] virtual bool IsActive() const { return true; }
@@ -37,4 +39,4 @@ protected:
     BaseActor* parent = nullptr;
 };
 
-using ActorCapabilityPtr = std::unique_ptr<ActorCapability>;
+using ActorCapabilityPtr = std::unique_ptr<ActorCapability>;

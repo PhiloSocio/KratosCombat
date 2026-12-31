@@ -54,6 +54,26 @@ RE::NiAVObject*& BaseActor::GetUpdateAnimObjectRBone()
     return AnimObjectRBone;
 }
 
+void BaseActor::ForgetRelic(const RelicWeapon* a_relic)
+{
+    if (!a_relic)
+        return;
+    if (rightHandRelic == a_relic) {
+        OnEquip(nullptr);
+        rightHandRelic = nullptr;
+    }
+    if (leftHandRelic == a_relic)
+        leftHandRelic = nullptr;
+    if (lastRightHandRelic == a_relic)
+        lastRightHandRelic = nullptr;
+    if (lastLeftHandRelic == a_relic)
+        lastLeftHandRelic = nullptr;
+    std::erase(knownRelics, a_relic->relicIdentity);
+    for (auto& capability : actorCapabilities)
+        if (capability)
+            capability->ForgetRelic(a_relic);
+}
+
 void BaseActor::OnEquip(RelicWeapon* a_relic)
 {
     if (IsValid() && GetActor()) {

@@ -17,6 +17,7 @@ public:
 
     void OnEquip(RelicWeapon* a_relic);
     void TouchKnownRelic(const RelicWeapon* a_relic);
+    void ForgetRelic(const RelicWeapon* a_relic);
     void BeforeDamage(RE::Actor* a_target, RE::HitData& a_this);
     void BeforeDamage(RE::Projectile* a_projectile, const bool a_isVictim);
     virtual void OnThrownRelicHit(ThrownWeapon& a_weapon, RE::Actor* a_victim) {}

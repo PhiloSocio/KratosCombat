@@ -27,6 +27,7 @@ public:
     void CallWeapon(SmartRelicWeapon* a_weaponToCall = nullptr);
     void RequestRelic(const std::uint64_t a_relicIdentity) noexcept { _requestedRelic = a_relicIdentity; }
     void CancelCall() noexcept { _requestedRelic = 0u; _weaponToCall = nullptr; }
+    void ForgetRelic(const RelicWeapon* a_relic) override { if (_weaponToCall == a_relic) _weaponToCall = nullptr; }
 
 protected:
     float alterationLevel = 0.f;

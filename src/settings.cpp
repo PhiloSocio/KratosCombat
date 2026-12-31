@@ -585,7 +585,7 @@ namespace
                 Im::PushID(static_cast<int>(object->formID));
                 const auto assignment = Config::GetWeaponAssignment(a_actor->formID, object->formID);
                 auto selected = assignment ? static_cast<int>(*assignment) : static_cast<int>(RelicType::kNone);
-                if (!assignment) {
+                if (!assignment || selected == static_cast<int>(RelicType::kNone)) {
                     const auto currentType = RelicManager::GetSingleton()->GetRelicType(a_actor, object);
                     selected = static_cast<int>(currentType);
                     if (a_actor->IsPlayerRef() && a_actor->GetEquippedObject(false) == object && Config::SpecialWeapon)

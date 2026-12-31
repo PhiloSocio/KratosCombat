@@ -118,6 +118,7 @@ public:
 
     static inline std::unordered_map<std::uint64_t, std::uint8_t> WeaponAssignments;
     static inline std::unordered_map<std::uint64_t, std::uint8_t> ShieldAssignments;
+    static inline std::unordered_set<std::uint64_t> PendingUnregistrations;
 
     [[nodiscard]] static std::uint64_t MakeEquipmentKey(const RE::FormID a_actorFormID, const RE::FormID a_itemFormID) noexcept
     {
@@ -128,6 +129,10 @@ public:
         const auto it = WeaponAssignments.find(MakeEquipmentKey(a_actorFormID, a_itemFormID));
         return it != WeaponAssignments.end() ? std::optional<std::uint8_t>{ it->second } : std::nullopt;
     }
+    [[nodiscard]] static bool TakeUnregistration(const RE::FormID a_actorFormID, const RE::FormID a_itemFormID)
+    {
+        return PendingUnregistrations.erase(MakeEquipmentKey(a_actorFormID, a_itemFormID)) != 0u;
+    }
     [[nodiscard]] static std::optional<std::uint8_t> GetShieldAssignment(const RE::FormID a_actorFormID, const RE::FormID a_itemFormID)
     {
         const auto it = ShieldAssignments.find(MakeEquipmentKey(a_actorFormID, a_itemFormID));
@@ -135,7 +140,12 @@ public:
     }
     static void SetWeaponAssignment(const RE::FormID a_actorFormID, const RE::FormID a_itemFormID, const std::uint8_t a_type)
     {
-        WeaponAssignments.insert_or_assign(MakeEquipmentKey(a_actorFormID, a_itemFormID), a_type);
+        const auto key = MakeEquipmentKey(a_actorFormID, a_itemFormID);
+        WeaponAssignments.insert_or_assign(key, a_type);
+        if (a_type == 0u)
+            PendingUnregistrations.insert(key);
+        else
+            PendingUnregistrations.erase(key);
     }
     static void SetShieldAssignment(const RE::FormID a_actorFormID, const RE::FormID a_itemFormID, const std::uint8_t a_type)
     {

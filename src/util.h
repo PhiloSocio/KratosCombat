@@ -287,6 +287,10 @@ namespace ExtraDataUtil //  huge thanks to D7ry
             return xUniqueID->uniqueID;
         return std::nullopt;
     }
+    [[nodiscard]] inline static bool IsRelicStamp(const RE::ExtraUniqueID* a_uniqueID, const RE::FormID a_baseFormID)
+    {
+        return a_uniqueID && a_uniqueID->pad16 == 6969u && a_uniqueID->baseID == a_baseFormID;
+    }
     [[nodiscard]] inline static bool HasRelicIdentity(RE::ExtraDataList* a_xList, const RE::FormID a_baseFormID, const std::uint16_t a_uniqueID)
     {
         const auto xUniqueID = a_xList ? a_xList->GetByType<RE::ExtraUniqueID>() : nullptr;
@@ -326,6 +330,23 @@ namespace ExtraDataUtil //  huge thanks to D7ry
         xUniqueID->uniqueID = a_uniqueID;
         xUniqueID->pad16 = 6969u;
         return true;
+    }
+    inline static void ReleaseRelicIdentity(RE::TESObjectREFR* a_container, RE::TESBoundObject* a_object, const std::uint16_t a_uniqueID)
+    {
+        if (!a_container || !a_object || a_uniqueID == 0u)
+            return;
+        auto changes = a_container->GetInventoryChanges();
+        auto entry = GetInventoryEntry(a_container, a_object);
+        if (!changes || !entry || !entry->extraLists)
+            return;
+        for (auto* xList : *entry->extraLists) {
+            auto xUniqueID = xList ? xList->GetByType<RE::ExtraUniqueID>() : nullptr;
+            if (IsRelicStamp(xUniqueID, a_object->formID) && xUniqueID->uniqueID == a_uniqueID) {
+                xUniqueID->uniqueID = changes->GetNextUniqueID();
+                xUniqueID->baseID = a_container->formID;
+                xUniqueID->pad16 = 0u;
+            }
+        }
     }
     //  Returns the inventory entry's extra list that carries the persistent unique ID.
     //  The identity list is not necessarily the front one (the worn list can come first),
@@ -424,7 +445,7 @@ namespace ExtraDataUtil //  huge thanks to D7ry
                 continue;
             }
             const auto xUID = xList->GetByType<RE::ExtraUniqueID>();
-            if (xUID && xUID->pad16 == 6969u)
+            if (IsRelicStamp(xUID, a_object->formID))
                 continue;
             if (xUID && xUID->uniqueID == a_uniqueID) {
                 uidList = xList;
@@ -562,7 +583,7 @@ namespace ExtraDataUtil //  huge thanks to D7ry
                     if (HasRelicIdentity(xList, a_object->formID, a_uniqueID)) {
                         identityList = xList;
                         ++identityCount;
-                    } else if (xUID->pad16 == 6969u) {
+                    } else if (IsRelicStamp(xUID, a_object->formID)) {
                         hasConflictingMarkedIdentity = true;
                     }
                 }
@@ -794,8 +815,8 @@ namespace ExtraDataUtil //  huge thanks to D7ry
         if (!a_actor || !a_object || a_uniqueID == 0u) return false;
         auto wornList = FindWornExtraList(a_actor, a_object, false);
         if (!wornList) return false;
-        if (auto xUID = wornList->GetByType<RE::ExtraUniqueID>(); xUID && xUID->pad16 == 6969u)
-            return xUID->baseID == a_object->formID && xUID->uniqueID == a_uniqueID;
+        if (auto xUID = wornList->GetByType<RE::ExtraUniqueID>(); IsRelicStamp(xUID, a_object->formID))
+            return xUID->uniqueID == a_uniqueID;
         return SetRelicIdentity(wornList, a_object->formID, a_uniqueID);
     }
     inline void TransferExtraDataList(RE::ExtraDataList* a_source, RE::ExtraDataList* a_destination)
@@ -3060,4 +3081,4 @@ namespace HookUtil
         void** vtableCopy = nullptr;
         bool   applied = false;
     };
-}
+}

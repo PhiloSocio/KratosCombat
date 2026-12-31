@@ -64,6 +64,8 @@ public:
     void UpdateNPC(RE::Actor* a_this, float a_delta);
     void LateUpdateNPC(RE::Actor* a_this);
     RelicWeapon* RegisterActorWeapon(RE::Actor* a_actor, const RelicType a_type);
+    [[nodiscard]] RelicWeapon* FindEquippedRelic(RE::Actor* a_actor, RE::TESObjectWEAP* a_weapon, const bool a_isLeft, RE::ExtraDataList* a_extraList = nullptr);
+    void ForgetRelic(RelicWeapon* a_relic);
     RelicWeapon* RegisterInventoryWeapon(RE::Actor* a_actor, RE::TESObjectWEAP* a_weapon, const RelicType a_type);
     void ConvertPlayerCombatTargets();
     void StartCombatTargetConversion();

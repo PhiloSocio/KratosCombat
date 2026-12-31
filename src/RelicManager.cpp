@@ -440,8 +440,11 @@ void RelicManager::OnConfigClose()
             const bool equipped = a_actor->GetEquippedObject(false) == object || a_actor->GetEquippedObject(true) == object;
             if (!weapon || (entry.first <= 0 && !equipped))
                 continue;
-            if (const auto assignment = Config::GetWeaponAssignment(a_actor->formID, weapon->formID))
-                RegisterInventoryWeapon(a_actor, weapon, static_cast<RelicType>(*assignment));
+            if (const auto assignment = Config::GetWeaponAssignment(a_actor->formID, weapon->formID)) {
+                const auto type = static_cast<RelicType>(*assignment);
+                if (type != RelicType::kNone || Config::TakeUnregistration(a_actor->formID, weapon->formID))
+                    RegisterInventoryWeapon(a_actor, weapon, type);
+            }
         }
     };
 
@@ -744,7 +747,7 @@ void RelicManager::OnPickUp(RE::Actor* a_actor, RE::TESBoundObject* a_object, st
         }
         const auto stampTransferredList = [a_object, uniqueID](RE::ExtraDataList* a_list) {
             const auto xUID = a_list ? a_list->GetByType<RE::ExtraUniqueID>() : nullptr;
-            if (xUID && xUID->pad16 == 6969u && !ExtraDataUtil::HasRelicIdentity(a_list, a_object->formID, uniqueID))
+            if (ExtraDataUtil::IsRelicStamp(xUID, a_object->formID) && !ExtraDataUtil::HasRelicIdentity(a_list, a_object->formID, uniqueID))
                 return false;
             return ExtraDataUtil::SetRelicIdentity(a_list, a_object->formID, uniqueID);
         };
@@ -906,7 +909,7 @@ void RelicManager::OnInventoryTransfer(RE::Actor* a_fromActor, RE::Actor* a_toAc
                 transferList = nullptr;
                 break;
             }
-            if (xUID->pad16 == 6969u && !ExtraDataUtil::HasRelicIdentity(xList, a_object->formID, uniqueID))
+            if (ExtraDataUtil::IsRelicStamp(xUID, a_object->formID) && !ExtraDataUtil::HasRelicIdentity(xList, a_object->formID, uniqueID))
                 break;
             transferList = xList;
         }
@@ -943,11 +946,14 @@ void RelicManager::OnEquip(RE::Actor* a_actor, RE::TESBoundObject* a_object, RE:
     bool isUnregisteredAssignment = false;
     if (rWeapon == a_object || lWeapon == a_object) {
         auto weapon = rWeapon == a_object ? rWeapon : lWeapon;
-        if (const auto assignment = Config::GetWeaponAssignment(a_actor->formID, weapon->formID)) {
+        const auto assignment = Config::GetWeaponAssignment(a_actor->formID, weapon->formID);
+        const auto equippedRelic = FindEquippedRelic(a_actor, weapon, rWeapon != a_object, a_extraData);
+        if (assignment && (!equippedRelic || equippedRelic->GetType() == static_cast<RelicType>(*assignment))) {
             if (!activeActor && !a_actor->IsPlayerRef())
                 activeActor = GetOrCreateActiveActor(a_actor->GetHandle());
             const auto type = static_cast<RelicType>(*assignment);
-            RegisterInventoryWeapon(a_actor, weapon, type);
+            if (type != RelicType::kNone)
+                RegisterInventoryWeapon(a_actor, weapon, type);
             if (type == RelicType::kNone) {
                 isUnregisteredAssignment = true;
                 if (rWeapon == a_object && activeActor) {
@@ -1519,6 +1525,25 @@ void RelicManager::LateUpdateNPC(RE::Actor* a_this)
         it->second->LateUpdate();
 }
 
+RelicWeapon* RelicManager::FindEquippedRelic(RE::Actor* a_actor, RE::TESObjectWEAP* a_weapon, const bool a_isLeft, RE::ExtraDataList* a_extraList)
+{
+    auto identity = GetRelicIdentityFromExtraList(a_weapon, a_extraList);
+    if (!identity)
+        identity = GetRelicIdentityFromExtraList(a_weapon, ExtraDataUtil::FindWornExtraList(a_actor, a_weapon, a_isLeft));
+    return identity ? GetActiveRelic(*identity) : nullptr;
+}
+
+void RelicManager::ForgetRelic(RelicWeapon* a_relic)
+{
+    if (!a_relic)
+        return;
+    if (player)
+        player->ForgetRelic(a_relic);
+    for (auto& [handle, activeActor] : activeActors)
+        if (activeActor)
+            activeActor->ForgetRelic(a_relic);
+}
+
 RelicWeapon* RelicManager::RegisterInventoryWeapon(RE::Actor* a_actor, RE::TESObjectWEAP* a_weapon, const RelicType a_type)
 {
     if (!a_actor || !a_weapon || a_weapon->formID == 0u || !a_weapon->IsMelee())
@@ -1531,8 +1556,10 @@ RelicWeapon* RelicManager::RegisterInventoryWeapon(RE::Actor* a_actor, RE::TESOb
     if (static_cast<std::uint8_t>(a_type) > static_cast<std::uint8_t>(RelicType::kTrident))
         return nullptr;
 
-    RelicWeapon* existing = nullptr;
-    {
+    const bool isRightEquipped = a_actor->GetEquippedObject(false) == a_weapon;
+    const bool isLeftEquipped = a_actor->GetEquippedObject(true) == a_weapon;
+    RelicWeapon* existing = isRightEquipped || isLeftEquipped ? FindEquippedRelic(a_actor, a_weapon, !isRightEquipped) : nullptr;
+    if (!existing) {
         ReadLocker lock(activeRelicsMapLock);
         for (const auto& [identity, relic] : activeRelics) {
             if (relic && relic->weap == a_weapon && (relic->GetOwner() == activeActor || relic->GetLastWielder() == activeActor || relic->GetWielder() == activeActor)) {
@@ -1542,8 +1569,6 @@ RelicWeapon* RelicManager::RegisterInventoryWeapon(RE::Actor* a_actor, RE::TESOb
         }
     }
 
-    const bool isRightEquipped = a_actor->GetEquippedObject(false) == a_weapon;
-    const bool isLeftEquipped = a_actor->GetEquippedObject(true) == a_weapon;
     const auto identity = existing ? existing->relicIdentity : RelicIdentity{};
     const auto removeExisting = [&]() {
         if (!existing)
@@ -1551,21 +1576,15 @@ RelicWeapon* RelicManager::RegisterInventoryWeapon(RE::Actor* a_actor, RE::TESOb
         if (auto thrownWeapon = existing->As<ThrowableRelicWeapon>())
             thrownWeapon->ResetProjectile();
         existing->OnEquip(nullptr);
-        if (activeActor->GetRightHandRelic() == existing)
-            activeActor->OnEquip(nullptr);
-        if (activeActor->GetLeftHandRelic() == existing)
-            activeActor->SetLeftHandRelic(nullptr);
-        if (activeActor->GetLastRightHandRelic() == existing)
-            activeActor->SetLastRightHandRelic(nullptr);
-        if (activeActor->GetLastLeftHandRelic() == existing)
-            activeActor->SetLastLeftHandRelic(nullptr);
-        std::erase(activeActor->GetKnownRelics(), existing->relicIdentity);
+        ForgetRelic(existing);
         WriteLocker lock(activeRelicsMapLock);
         activeRelics.erase(existing->relicIdentity);
         existing = nullptr;
     };
 
     if (a_type == RelicType::kNone) {
+        if (existing)
+            ExtraDataUtil::ReleaseRelicIdentity(a_actor, a_weapon, static_cast<std::uint16_t>(existing->relicIdentity & 0xFFFFu));
         removeExisting();
         return nullptr;
     }
@@ -1696,7 +1715,7 @@ RelicWeapon* RelicManager::RegisterActorWeapon(RE::Actor* a_actor, const RelicTy
             existing = rightHandRelic;
     }
 
-    if (existing && !hasAssignment)
+    if (existing)
         relicType = existing->GetType();
 
     const auto changes = relicType != RelicType::kNone && a_actor->Is3DLoaded() ? a_actor->GetInventoryChanges() : nullptr;
@@ -1721,32 +1740,14 @@ RelicWeapon* RelicManager::RegisterActorWeapon(RE::Actor* a_actor, const RelicTy
         }
     }
 
-    if (existing) {
-        identity = existing->relicIdentity;
-        if (auto thrownWeapon = existing->As<ThrowableRelicWeapon>())
-            thrownWeapon->ResetProjectile();
-        existing->OnEquip(nullptr);
-        if (activeActor->GetRightHandRelic() == existing)
-            activeActor->OnEquip(nullptr);
-        if (activeActor->GetLastRightHandRelic() == existing)
-            activeActor->SetLastRightHandRelic(nullptr);
-        if (activeActor->GetLeftHandRelic() == existing)
-            activeActor->SetLeftHandRelic(nullptr);
-        if (activeActor->GetLastLeftHandRelic() == existing)
-            activeActor->SetLastLeftHandRelic(nullptr);
-        std::erase(activeActor->GetKnownRelics(), identity);
-        WriteLocker lock(activeRelicsMapLock);
-        activeRelics.erase(identity);
-    }
-
     if (relicType == RelicType::kNone)
         return nullptr;
 
-    std::uint16_t uniqueID = identity ? static_cast<std::uint16_t>(identity & 0xFFFFu) : static_cast<std::uint16_t>(changes->GetNextUniqueID());
+    std::uint16_t uniqueID = static_cast<std::uint16_t>(changes->GetNextUniqueID());
     RelicWeapon* registered = nullptr;
     {
         WriteLocker lock(activeRelicsMapLock);
-        for (std::uint32_t attempt = 0u; !identity && attempt < 0xFFFFu; ++attempt, ++uniqueID) {
+        for (std::uint32_t attempt = 0u; attempt < 0xFFFFu; ++attempt, ++uniqueID) {
             if (uniqueID == 0u)
                 continue;
             if (!activeRelics.contains(MakeRelicIdentity(weapon->formID, uniqueID)))

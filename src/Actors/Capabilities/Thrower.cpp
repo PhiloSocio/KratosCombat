@@ -117,6 +117,16 @@ void Thrower::OnAttach(BaseActor* a_actor)
     }
 }
 
+void Thrower::ForgetRelic(const RelicWeapon* a_relic)
+{
+    if (cachedRelic == a_relic) {
+        StopChargingThrow();
+        cachedRelic = nullptr;
+    }
+    if (lastThrownRelic == a_relic)
+        lastThrownRelic = nullptr;
+}
+
 void Thrower::Update(float a_delta)
 {
     if (_isCharging) {
